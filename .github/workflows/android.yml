@@ -1,0 +1,55 @@
+name: Android APK
+
+on:
+  push:
+    branches: [main]
+    paths: ['android/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      VERSION_NAME: 1.0.${{ github.run_number }}
+      VERSION_CODE: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build the APKs
+        working-directory: android
+        run: gradle assembleRelease --no-daemon --stacktrace
+
+      - name: Rename
+        run: |
+          mkdir out
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release.apk "out/MediaFlow-Android-${VERSION_NAME}-arm64.apk"
+          cp android/app/build/outputs/apk/release/app-armeabi-v7a-release.apk "out/MediaFlow-Android-${VERSION_NAME}-arm32.apk"
+          cp android/app/build/outputs/apk/release/app-universal-release.apk "out/MediaFlow-Android-${VERSION_NAME}-universal.apk"
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MediaFlow-Android-${{ env.VERSION_NAME }}
+          path: out/*.apk
+
+      - name: Publish a release (download page on GitHub)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: android-v${{ env.VERSION_NAME }}
+          name: MediaFlow Android ${{ env.VERSION_NAME }}
+          body: |
+            MediaFlow for Android – Downloader and Converter.
+            Most phones: download the **arm64** file. Older phones: **arm32**. Not sure: **universal**.
+          files: out/*.apk
