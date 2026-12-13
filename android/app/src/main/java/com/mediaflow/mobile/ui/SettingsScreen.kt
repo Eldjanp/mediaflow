@@ -31,6 +31,12 @@ fun SettingsScreen() {
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         MfCard {
+            Text("Appearance", fontWeight = FontWeight.Bold)
+            Text("Dark or light look for the app.", color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            Chips(listOf("system" to "📱 Like the phone", "dark" to "🌙 Dark", "light" to "☀️ Light"), ThemeMode.mode.value) { ThemeMode.set(ctx, it) }
+        }
+        MfCard {
             Text("Downloader engine", fontWeight = FontWeight.Bold)
             Text(when { err != null -> "Error: $err"; ready -> "Ready · yt-dlp $ver"; else -> "Preparing (first start, takes a few seconds)…" }, color = if (err != null) Bad else Muted, fontSize = 13.sp)
             Spacer(Modifier.height(10.dp))

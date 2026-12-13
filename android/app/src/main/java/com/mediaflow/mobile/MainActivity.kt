@@ -26,6 +26,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT <= 28) perms += Manifest.permission.WRITE_EXTERNAL_STORAGE
         val missing = perms.filter { ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isNotEmpty()) ActivityCompat.requestPermissions(this, missing.toTypedArray(), 1)
+        com.mediaflow.mobile.ui.ThemeMode.load(this)
         setContent { MediaFlowRoot(this) }
     }
 

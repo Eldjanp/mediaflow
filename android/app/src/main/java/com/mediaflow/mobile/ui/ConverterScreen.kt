@@ -12,6 +12,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,7 +35,11 @@ private fun fmt(s: Double): String { val t = s.coerceAtLeast(0.0); val m = (t / 
 
 private fun guessTool(ctx: android.content.Context, uris: List<Uri>): Converter.Tool {
     val mime = ctx.contentResolver.getType(uris[0]) ?: ""
-    val id = when { mime.startsWith("video") -> "tomp4"; mime.startsWith("audio") -> "audio"; mime.startsWith("image") -> "image"; mime == "application/pdf" -> "pdfimg"; else -> "tomp4" }
+    val id = when {
+        mime.startsWith("video") -> "vconvert"; mime.startsWith("audio") -> "audio"; mime.startsWith("image") -> "image"; mime == "application/pdf" -> "pdfword"
+        mime.contains("spreadsheet") || mime.contains("csv") -> "excelpdf"; mime.contains("word") || mime.contains("opendocument.text") || mime.contains("rtf") -> "wordpdf"
+        else -> "vconvert"
+    }
     return Converter.TOOLS.first { it.id == id }
 }
 
@@ -46,21 +51,26 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
     val opts = remember { mutableStateMapOf<String, String>() }
     var dur by remember { mutableDoubleStateOf(0.0) }
     var range by remember { mutableStateOf(0f..1f) }
+    var group by rememberSaveable { mutableStateOf("All") }
 
     LaunchedEffect(shared) { if (shared.isNotEmpty()) { val t = guessTool(ctx, shared); tool = t; files = shared; opts.clear(); t.opts.forEach { opts[it.key] = it.def }; consumed() } }
     LaunchedEffect(files, tool) {
         dur = if (files.isNotEmpty() && tool?.range == true) withContext(Dispatchers.IO) { Converter.durationOf(ctx, files[0]) } else 0.0
         range = 0f..(if (tool?.id == "gif") (minOf(dur, 6.0) / dur.coerceAtLeast(0.001)).toFloat() else 1f)
     }
-    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) files = it }
+    val pickMany = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) files = (files + it).distinct() }
     val pickOne = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { if (it != null) files = listOf(it) }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val t = tool
         if (t == null) {
-            item { Text("Convert videos, music, pictures and PDF on your phone. Nothing is uploaded.", color = Muted, fontSize = 13.sp) }
-            Converter.TOOLS.groupBy { it.group }.forEach { (group, list) ->
-                item { Text(group, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp)) }
+            item {
+                Text("Convert videos, music, pictures and documents on your phone. Nothing is uploaded.", color = Muted, fontSize = 13.sp)
+                Spacer(Modifier.height(10.dp))
+                Chips(listOf("All" to "All (${Converter.TOOLS.size})") + Converter.GROUPS.map { g -> g to g }, group) { group = it }
+            }
+            Converter.TOOLS.filter { group == "All" || it.group == group }.groupBy { it.group }.forEach { (gname, list) ->
+                item { Text(gname, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 4.dp)) }
                 list.chunked(2).forEach { row ->
                     item {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -70,7 +80,7 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
                                         .clickable { tool = tl; files = emptyList(); opts.clear(); tl.opts.forEach { opts[it.key] = it.def } }.padding(12.dp),
                                 ) {
                                     Box(Modifier.size(30.dp).clip(RoundedCornerShape(9.dp)).background(BrandGradient), contentAlignment = Alignment.Center) {
-                                        Icon(painterResource(R.drawable.ic_convert), null, tint = Color.White, modifier = Modifier.size(16.dp))
+                                        Icon(painterResource(tl.icon), null, tint = Color.White, modifier = Modifier.size(16.dp))
                                     }
                                     Spacer(Modifier.height(8.dp))
                                     Text(tl.title, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
@@ -98,11 +108,20 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
                         Text(if (files.isEmpty()) "Files" else "${files.size} file${if (files.size > 1) "s" else ""}", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         if (files.isNotEmpty()) TextButton(onClick = { files = emptyList() }) { Text("Clear", color = Muted) }
                     }
-                    files.take(8).forEach { Text("• " + Storage.displayName(ctx, it), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    if (files.size > 8) Text("… and ${files.size - 8} more", color = Muted, fontSize = 12.sp)
+                    files.take(if (t.ordered) 40 else 8).forEachIndexed { i, u ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("${i + 1}. " + Storage.displayName(ctx, u), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            if (t.ordered && files.size > 1) {
+                                IconButton(onClick = { if (i > 0) files = files.toMutableList().also { java.util.Collections.swap(it, i, i - 1) } }, enabled = i > 0, modifier = Modifier.size(30.dp)) { Icon(painterResource(R.drawable.ic_up), "Up", modifier = Modifier.size(18.dp)) }
+                                IconButton(onClick = { if (i < files.size - 1) files = files.toMutableList().also { java.util.Collections.swap(it, i, i + 1) } }, enabled = i < files.size - 1, modifier = Modifier.size(30.dp)) { Icon(painterResource(R.drawable.ic_down), "Down", modifier = Modifier.size(18.dp)) }
+                            }
+                            IconButton(onClick = { files = files.filterIndexed { j, _ -> j != i } }, modifier = Modifier.size(30.dp)) { Icon(painterResource(R.drawable.ic_close), "Remove", tint = Muted, modifier = Modifier.size(16.dp)) }
+                        }
+                    }
+                    if (files.size > (if (t.ordered) 40 else 8)) Text("… and ${files.size - (if (t.ordered) 40 else 8)} more", color = Muted, fontSize = 12.sp)
                     Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { val m = Converter.mimeTypes(t.accept); if (t.multi) pickMany.launch(m) else pickOne.launch(m) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                        Icon(painterResource(R.drawable.ic_add), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (files.isEmpty()) "Choose ${if (t.multi) "files" else "a file"}" else "Choose other files")
+                    OutlinedButton(onClick = { val m = t.mimes; if (t.multi) pickMany.launch(m) else pickOne.launch(m) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                        Icon(painterResource(R.drawable.ic_add), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (files.isEmpty()) "Choose ${if (t.multi) "files" else "a file"}" else if (t.multi) "Add more files" else "Choose another file")
                     }
                 }
             }
@@ -120,7 +139,11 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
             }
             if (t.opts.isNotEmpty()) item {
                 MfCard {
-                    t.opts.forEach { o -> FieldLabel(o.label); Chips(o.choices, opts[o.key] ?: o.def) { opts[o.key] = it } }
+                    t.opts.forEach { o ->
+                        FieldLabel(o.label)
+                        if (o.text) OutlinedTextField(value = opts[o.key] ?: o.def, onValueChange = { opts[o.key] = it }, singleLine = true, placeholder = { Text(o.hint) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp))
+                        else Chips(o.choices, opts[o.key] ?: o.def) { opts[o.key] = it }
+                    }
                 }
             }
             item {

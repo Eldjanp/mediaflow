@@ -62,7 +62,7 @@ fun Chips(options: List<Pair<String, String>>, selected: String, onSelect: (Stri
             Box(
                 Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Acc.copy(alpha = 0.22f) else Panel)
                     .border(1.dp, if (on) Acc else Line, RoundedCornerShape(10.dp)).clickable { onSelect(k) }.padding(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text(label, fontSize = 13.sp, color = if (on) Color.White else Color(0xFFC3C9DA), fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
+            ) { Text(label, fontSize = 13.sp, color = if (on) Txt else Txt2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
         }
     }
 }
@@ -129,6 +129,6 @@ fun SmallAction(text: String, icon: Int, onClick: () -> Unit) {
         Modifier.clip(RoundedCornerShape(10.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(text, fontSize = 13.sp)
+        Icon(painterResource(icon), null, tint = Txt, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(text, fontSize = 13.sp)
     }
 }

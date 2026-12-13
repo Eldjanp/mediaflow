@@ -28,14 +28,20 @@ fun DownloadsScreen(shared: String?, consumed: () -> Unit) {
     val focus = LocalFocusManager.current
     val prefs = remember { ctx.getSharedPreferences("dl", Context.MODE_PRIVATE) }
     var url by rememberSaveable { mutableStateOf("") }
-    var audio by remember { mutableStateOf(prefs.getBoolean("audio", false)) }
+    var kind by remember { mutableStateOf(prefs.getString("kind", if (prefs.getBoolean("audio", false)) "audio" else "video")!!) }
     var quality by remember { mutableStateOf(prefs.getString("quality", "1080")!!) }
+    var vfmt by remember { mutableStateOf(prefs.getString("vfmt", "mp4")!!) }
+    var fps by remember { mutableStateOf(prefs.getString("fps", "any")!!) }
     var afmt by remember { mutableStateOf(prefs.getString("afmt", "mp3")!!) }
+    var aq by remember { mutableStateOf(prefs.getString("aq", "0")!!) }
+    var langs by remember { mutableStateOf(prefs.getString("langs", "sq,en.*")!!) }
+    var sfmt by remember { mutableStateOf(prefs.getString("sfmt", "srt")!!) }
     var playlist by remember { mutableStateOf(false) }
     var subs by remember { mutableStateOf(false) }
     val ready by MediaFlowApp.engineReady.collectAsState()
     LaunchedEffect(shared) { if (shared != null) { url = shared; consumed() } }
-    fun save() = prefs.edit().putBoolean("audio", audio).putString("quality", quality).putString("afmt", afmt).apply()
+    fun save() = prefs.edit().putString("kind", kind).putString("quality", quality).putString("vfmt", vfmt).putString("fps", fps)
+        .putString("afmt", afmt).putString("aq", aq).putString("langs", langs).putString("sfmt", sfmt).apply()
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
@@ -55,25 +61,44 @@ fun DownloadsScreen(shared: String?, consumed: () -> Unit) {
                     }, modifier = Modifier.size(52.dp)) { Icon(painterResource(R.drawable.ic_paste), "Paste") }
                 }
                 FieldLabel("What to download")
-                Chips(listOf("video" to "🎬 Video", "audio" to "🎵 Music / audio"), if (audio) "audio" else "video") { audio = it == "audio"; save() }
-                if (!audio) {
-                    FieldLabel("Quality")
-                    Chips(listOf("best" to "Best", "2160" to "4K", "1080" to "1080p", "720" to "720p", "480" to "480p", "360" to "360p"), quality) { quality = it; save() }
-                } else {
-                    FieldLabel("Format")
-                    Chips(listOf("mp3" to "MP3", "m4a" to "M4A", "opus" to "OPUS", "best" to "Original"), afmt) { afmt = it; save() }
+                Chips(listOf("video" to "🎬 Video", "audio" to "🎵 Music / audio", "thumb" to "🖼 Cover picture", "subs" to "💬 Subtitles only"), kind) { kind = it; save() }
+                when (kind) {
+                    "video" -> {
+                        FieldLabel("Quality")
+                        Chips(listOf("best" to "Best", "4320" to "8K", "2160" to "4K", "1440" to "1440p", "1080" to "1080p", "720" to "720p", "480" to "480p", "360" to "360p", "240" to "240p", "144" to "144p"), quality) { quality = it; save() }
+                        FieldLabel("Format")
+                        Chips(listOf("mp4" to "MP4", "mkv" to "MKV", "webm" to "WEBM", "mov" to "MOV", "avi" to "AVI", "flv" to "FLV"), vfmt) { vfmt = it; save() }
+                        FieldLabel("Frame rate")
+                        Chips(listOf("any" to "Best available", "60" to "60 fps if possible", "30" to "30 fps"), fps) { fps = it; save() }
+                    }
+                    "audio" -> {
+                        FieldLabel("Format")
+                        Chips(listOf("mp3" to "MP3", "m4a" to "M4A", "aac" to "AAC", "opus" to "OPUS", "vorbis" to "OGG", "flac" to "FLAC", "wav" to "WAV", "alac" to "ALAC", "best" to "Original"), afmt) { afmt = it; save() }
+                        if (afmt in setOf("mp3", "m4a", "aac", "opus", "vorbis")) {
+                            FieldLabel("Sound quality")
+                            Chips(listOf("0" to "Best", "320K" to "320 kbps", "256K" to "256 kbps", "192K" to "192 kbps", "128K" to "128 kbps", "96K" to "96 kbps"), aq) { aq = it; save() }
+                        }
+                    }
+                    "subs" -> {
+                        FieldLabel("Subtitle format")
+                        Chips(listOf("srt" to "SRT", "vtt" to "VTT", "ass" to "ASS", "lrc" to "LRC"), sfmt) { sfmt = it; save() }
+                    }
+                }
+                if (kind == "subs" || (kind == "video" && subs)) {
+                    FieldLabel("Subtitle languages")
+                    Chips(listOf("sq,en.*" to "Albanian + English", "sq" to "Albanian", "en.*" to "English", "it" to "Italian", "de" to "German", "fr" to "French", "es" to "Spanish", "tr" to "Turkish", "all" to "All"), langs) { langs = it; save() }
                 }
                 Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Switch(checked = playlist, onCheckedChange = { playlist = it }); Spacer(Modifier.width(8.dp)); Text("Whole playlist / channel", fontSize = 13.sp)
                 }
-                if (!audio) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Switch(checked = subs, onCheckedChange = { subs = it }); Spacer(Modifier.width(8.dp)); Text("Subtitles (Albanian / English) inside the video", fontSize = 13.sp)
+                if (kind == "video") Row(verticalAlignment = Alignment.CenterVertically) {
+                    Switch(checked = subs, onCheckedChange = { subs = it }); Spacer(Modifier.width(8.dp)); Text("Add subtitles to the video", fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(12.dp))
                 GradientButton(if (ready) "Download" else "Download (preparing…)", R.drawable.ic_download, enabled = url.startsWith("http")) {
                     focus.clearFocus()
-                    Downloader.start(ctx, url.trim(), Downloader.Options(audioOnly = audio, quality = quality, audioFormat = afmt, playlist = playlist, subtitles = subs))
+                    Downloader.start(ctx, url.trim(), Downloader.Options(kind = kind, quality = quality, videoFormat = vfmt, fps = fps, audioFormat = afmt, audioQuality = aq, playlist = playlist, subtitles = subs, subLangs = langs, subFormat = sfmt))
                     url = ""
                 }
                 Spacer(Modifier.height(6.dp))

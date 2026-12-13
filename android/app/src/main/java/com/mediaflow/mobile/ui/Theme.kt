@@ -1,29 +1,79 @@
 package com.mediaflow.mobile.ui
 
+import android.app.Activity
+import android.content.Context
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
 
-val Bg = Color(0xFF0F1117)
-val Bg2 = Color(0xFF151823)
-val Panel = Color(0xFF1B1F2D)
-val Line = Color(0xFF2A2F40)
-val Muted = Color(0xFF8A92A8)
+/** Colours of one look (dark or light). */
+data class Palette(
+    val dark: Boolean,
+    val bg: Color, val bg2: Color, val panel: Color, val line: Color,
+    val muted: Color, val txt: Color, val txt2: Color,
+)
+
+val DarkPalette = Palette(true, Color(0xFF0F1117), Color(0xFF151823), Color(0xFF1B1F2D), Color(0xFF2A2F40), Color(0xFF8A92A8), Color(0xFFE8EBF4), Color(0xFFC3C9DA))
+val LightPalette = Palette(false, Color(0xFFF4F5FA), Color(0xFFFFFFFF), Color(0xFFECEEF5), Color(0xFFD9DDE8), Color(0xFF5E6678), Color(0xFF151823), Color(0xFF3A4152))
+
+val LocalPal = staticCompositionLocalOf { DarkPalette }
+
+val Bg: Color @Composable @ReadOnlyComposable get() = LocalPal.current.bg
+val Bg2: Color @Composable @ReadOnlyComposable get() = LocalPal.current.bg2
+val Panel: Color @Composable @ReadOnlyComposable get() = LocalPal.current.panel
+val Line: Color @Composable @ReadOnlyComposable get() = LocalPal.current.line
+val Muted: Color @Composable @ReadOnlyComposable get() = LocalPal.current.muted
+val Txt: Color @Composable @ReadOnlyComposable get() = LocalPal.current.txt
+val Txt2: Color @Composable @ReadOnlyComposable get() = LocalPal.current.txt2
+
 val Acc = Color(0xFF7C5CFF)
 val Cyan = Color(0xFF21D4FD)
 val Good = Color(0xFF1FA463)
 val Bad = Color(0xFFE5484D)
 val BrandGradient = Brush.horizontalGradient(listOf(Acc, Cyan))
 
+/** "system", "dark" or "light" – saved between starts. */
+object ThemeMode {
+    val mode = mutableStateOf("system")
+    fun load(ctx: Context) { mode.value = ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).getString("theme", "system") ?: "system" }
+    fun set(ctx: Context, m: String) { mode.value = m; ctx.getSharedPreferences("ui", Context.MODE_PRIVATE).edit().putString("theme", m).apply() }
+}
+
 @Composable
 fun MediaFlowTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = darkColorScheme(
-            primary = Acc, onPrimary = Color.White, secondary = Cyan, background = Bg, surface = Bg2,
-            surfaceVariant = Panel, onSurface = Color(0xFFE8EBF4), onBackground = Color(0xFFE8EBF4), outline = Line, error = Bad,
-        ),
-        content = content,
+    val dark = when (ThemeMode.mode.value) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
+    val p = if (dark) DarkPalette else LightPalette
+    val view = LocalView.current
+    if (!view.isInEditMode) SideEffect {
+        val w = (view.context as? Activity)?.window ?: return@SideEffect
+        @Suppress("DEPRECATION")
+        w.statusBarColor = p.bg.toArgb()
+        @Suppress("DEPRECATION")
+        w.navigationBarColor = p.bg2.toArgb()
+        w.decorView.setBackgroundColor(p.bg.toArgb())
+        WindowCompat.getInsetsController(w, view).apply { isAppearanceLightStatusBars = !dark; isAppearanceLightNavigationBars = !dark }
+    }
+    val scheme = if (dark) darkColorScheme(
+        primary = Acc, onPrimary = Color.White, secondary = Cyan, background = p.bg, surface = p.bg2,
+        surfaceVariant = p.panel, onSurface = p.txt, onBackground = p.txt, onSurfaceVariant = p.txt2, outline = p.line, error = Bad,
+    ) else lightColorScheme(
+        primary = Acc, onPrimary = Color.White, secondary = Color(0xFF0091B8), background = p.bg, surface = p.bg2,
+        surfaceVariant = p.panel, onSurface = p.txt, onBackground = p.txt, onSurfaceVariant = p.txt2, outline = p.line, error = Bad,
+        secondaryContainer = Color(0xFFE4DEFF), onSecondaryContainer = Color(0xFF2B1C7A),
     )
+    CompositionLocalProvider(LocalPal provides p) {
+        MaterialTheme(colorScheme = scheme, content = content)
+    }
 }

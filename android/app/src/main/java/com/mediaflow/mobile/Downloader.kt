@@ -13,12 +13,17 @@ import java.util.UUID
 /** Downloads with yt-dlp (+ ffmpeg for merging and audio). */
 object Downloader {
     data class Options(
-        val audioOnly: Boolean = false,
-        val quality: String = "best",      // best, 2160, 1440, 1080, 720, 480, 360
-        val audioFormat: String = "mp3",   // mp3, m4a, opus, best
+        val kind: String = "video",        // video, audio, thumb, subs
+        val quality: String = "best",      // best, 4320, 2160, 1440, 1080, 720, 480, 360, 240, 144
+        val videoFormat: String = "mp4",   // mp4, mkv, webm, mov, avi, flv
+        val fps: String = "any",           // any, 60, 30
+        val audioFormat: String = "mp3",   // mp3, m4a, aac, opus, vorbis, flac, wav, alac, best
+        val audioQuality: String = "0",    // 0 (best), 320K, 256K, 192K, 128K, 96K
         val playlist: Boolean = false,
         val subtitles: Boolean = false,
-    )
+        val subLangs: String = "sq,en.*",
+        val subFormat: String = "srt",     // srt, vtt, ass, lrc
+    ) { val audioOnly get() = kind == "audio" }
 
     private val running = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -62,29 +67,60 @@ object Downloader {
             r.addOption("--newline")
             r.addOption("-N", 4)
             if (!o.playlist) r.addOption("--no-playlist") else r.addOption("--yes-playlist")
-            if (o.audioOnly) {
-                r.addOption("-f", "ba/b")
-                if (o.audioFormat != "best") { r.addOption("-x"); r.addOption("--audio-format", o.audioFormat); r.addOption("--audio-quality", "0") }
-                r.addOption("--embed-metadata")
-            } else {
-                val h = o.quality.toIntOrNull()
-                r.addOption("-f", if (h != null) "bv*[height<=$h]+ba/b[height<=$h]/bv*+ba/b" else "bv*+ba/b")
-                r.addOption("-S", "vcodec:h264,res,acodec:m4a")
-                r.addOption("--merge-output-format", "mp4")
-                if (o.subtitles) { r.addOption("--write-subs"); r.addOption("--sub-langs", "sq,en.*"); r.addOption("--embed-subs") }
+            when (o.kind) {
+                "audio" -> {
+                    r.addOption("-f", "ba/b")
+                    if (o.audioFormat != "best") { r.addOption("-x"); r.addOption("--audio-format", o.audioFormat); r.addOption("--audio-quality", o.audioQuality) }
+                    r.addOption("--embed-metadata")
+                    if (o.audioFormat == "mp3") { r.addOption("--embed-thumbnail"); r.addOption("--convert-thumbnails", "jpg") }
+                }
+                "thumb" -> {
+                    r.addOption("--skip-download"); r.addOption("--write-thumbnail"); r.addOption("--convert-thumbnails", "jpg")
+                }
+                "subs" -> {
+                    r.addOption("--skip-download"); r.addOption("--write-subs"); r.addOption("--write-auto-subs")
+                    r.addOption("--sub-langs", o.subLangs); r.addOption("--convert-subs", o.subFormat)
+                }
+                else -> {
+                    val h = o.quality.toIntOrNull()
+                    val hf = if (h != null) "[height<=$h]" else ""
+                    val ff = when (o.fps) { "60" -> "[fps>30]"; "30" -> "[fps<=30]"; else -> "" }
+                    val fmt = when (o.videoFormat) {
+                        "webm" -> "bv*[ext=webm]$hf$ff+ba[ext=webm]/bv*$hf$ff+ba/bv*$hf+ba/b$hf/b"
+                        else -> "bv*$hf$ff+ba/bv*$hf+ba/b$hf/bv*+ba/b"
+                    }
+                    r.addOption("-f", fmt)
+                    when (o.videoFormat) {
+                        "mkv" -> { r.addOption("-S", "res,fps,vcodec:h264,acodec:m4a"); r.addOption("--merge-output-format", "mkv"); r.addOption("--remux-video", "mkv") }
+                        "webm" -> { r.addOption("-S", "res,fps,vcodec:vp9,acodec:opus"); r.addOption("--merge-output-format", "webm"); r.addOption("--recode-video", "webm") }
+                        "mov" -> { r.addOption("-S", "res,fps,vcodec:h264,acodec:m4a"); r.addOption("--merge-output-format", "mp4"); r.addOption("--remux-video", "mov") }
+                        "avi" -> { r.addOption("-S", "res,fps,vcodec:h264,acodec:m4a"); r.addOption("--merge-output-format", "mp4"); r.addOption("--recode-video", "avi") }
+                        "flv" -> { r.addOption("-S", "res,fps,vcodec:h264,acodec:m4a"); r.addOption("--merge-output-format", "mp4"); r.addOption("--remux-video", "flv") }
+                        else -> { r.addOption("-S", "res,fps,vcodec:h264,acodec:m4a"); r.addOption("--merge-output-format", "mp4"); r.addOption("--remux-video", "mp4") }
+                    }
+                    if (o.subtitles) {
+                        r.addOption("--write-subs"); r.addOption("--sub-langs", o.subLangs)
+                        if (o.videoFormat in setOf("mp4", "mkv", "webm", "mov")) r.addOption("--embed-subs")
+                    }
+                    r.addOption("--embed-metadata")
+                }
             }
             job.status = "Downloading…"
             YoutubeDL.execute(r, job.id) { progress, eta, line ->
                 if (progress >= 0) job.progress = (progress / 100f).coerceIn(0f, 1f)
                 val speed = Regex("at\\s+([\\d.]+\\s*\\w+/s)").find(line)?.groupValues?.get(1)
                 job.status = when {
-                    line.contains("[Merger]") || line.contains("[ExtractAudio]") || line.contains("[VideoConvertor]") -> "Finishing (ffmpeg)…"
+                    line.contains("[Merger]") || line.contains("[ExtractAudio]") || line.contains("[VideoConvertor]") || line.contains("[VideoRemuxer]") || line.contains("[EmbedSubtitle]") || line.contains("[EmbedThumbnail]") -> "Finishing (ffmpeg)…"
                     speed != null -> "Downloading · $speed · ${fmtEta(eta)} left"
                     else -> job.status
                 }
                 Jobs.refreshNotification(ctx)
             }
-            val files = dir.listFiles()?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && !it.name.endsWith(".vtt") } ?: emptyList()
+            val skipVtt = o.kind != "subs" || o.subFormat != "vtt"
+            var files = dir.listFiles()?.filter { it.isFile && it.length() > 0 && !it.name.endsWith(".part") && !it.name.endsWith(".ytdl") && !(skipVtt && it.name.endsWith(".vtt")) && !it.name.endsWith(".webp") } ?: emptyList()
+            if (files.isEmpty() && o.kind == "subs") files = dir.listFiles()?.filter { it.isFile && it.length() > 0 && it.name.endsWith(".vtt") } ?: emptyList()
+            if (files.isEmpty() && o.kind == "thumb") files = dir.listFiles()?.filter { it.isFile && it.length() > 0 } ?: emptyList()
+            if (files.isEmpty() && o.kind == "subs") throw Exception("This video has no subtitles in the chosen languages")
             if (files.isEmpty()) throw Exception("Nothing was downloaded")
             job.status = "Saving…"
             for (f in files.sortedBy { it.name }) {
@@ -120,6 +156,7 @@ object Downloader {
             line.contains("Unsupported URL", true) -> "This link is not supported."
             line.contains("Private video", true) || line.contains("login", true) || line.contains("sign in", true) -> "This video is private or needs a login."
             line.contains("Unable to download webpage", true) || line.contains("Failed to resolve", true) -> "No internet, or the site did not answer."
+            line.contains("Requested format is not available", true) -> "This quality / format is not available for this video. Choose “Best” or another format."
             line.contains("HTTP Error 403", true) -> "The site refused the download (403). Try “Update the downloader” in Settings."
             else -> line.removePrefix("ERROR:").trim().take(300)
         }

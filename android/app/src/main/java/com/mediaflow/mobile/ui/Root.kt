@@ -44,6 +44,8 @@ fun MediaFlowRoot(act: MainActivity) {
                         }
                     },
                     actions = {
+                        val dark = LocalPal.current.dark
+                        IconButton(onClick = { ThemeMode.set(act, if (dark) "light" else "dark") }) { Icon(painterResource(if (dark) R.drawable.ic_sun else R.drawable.ic_moon), "Dark / light") }
                         IconButton(onClick = { settings = !settings }) { Icon(painterResource(if (settings) R.drawable.ic_close else R.drawable.ic_tune), "Settings") }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = Bg),

@@ -19,7 +19,9 @@ object Storage {
     fun mimeOf(name: String): String {
         val ext = name.substringAfterLast('.', "").lowercase()
         return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
-            "mkv" -> "video/x-matroska"; "opus" -> "audio/ogg"; "m4a" -> "audio/mp4"; else -> "application/octet-stream"
+            "mkv" -> "video/x-matroska"; "opus" -> "audio/ogg"; "m4a" -> "audio/mp4"; "webm" -> "video/webm"; "3gp" -> "video/3gpp"; "flac" -> "audio/flac"
+            "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"; "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            "csv" -> "text/csv"; "txt", "srt", "vtt" -> "text/plain"; "ico" -> "image/x-icon"; "tiff" -> "image/tiff"; "bmp" -> "image/bmp"; else -> "application/octet-stream"
         }
     }
 

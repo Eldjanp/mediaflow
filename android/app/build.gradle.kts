@@ -49,6 +49,7 @@ android {
 
     packaging {
         jniLibs { useLegacyPackaging = true }
+        resources { excludes += setOf("META-INF/{AL2.0,LGPL2.1}", "META-INF/DEPENDENCIES", "META-INF/LICENSE*", "META-INF/NOTICE*") }
         resources { excludes += setOf("META-INF/*") }
     }
 
@@ -74,4 +75,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
+
+    // documents: PDF text, merge, split
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    // text recognition (OCR) that works offline
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 }
