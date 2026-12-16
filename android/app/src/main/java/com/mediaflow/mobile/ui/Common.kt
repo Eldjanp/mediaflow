@@ -98,7 +98,7 @@ fun JobCard(job: Job, onCancel: () -> Unit, onRemove: () -> Unit) {
                 Text(job.title, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    job.error ?: job.status, fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                    job.error ?: job.status, fontSize = 12.sp, maxLines = 6, overflow = TextOverflow.Ellipsis,
                     color = when (job.state) { Job.State.DONE -> Good; Job.State.FAILED -> Bad; else -> Muted },
                 )
             }
@@ -110,6 +110,16 @@ fun JobCard(job: Job, onCancel: () -> Unit, onRemove: () -> Unit) {
             Spacer(Modifier.height(10.dp))
             if (job.progress >= 0f) LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Acc, trackColor = Panel)
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Acc, trackColor = Panel)
+        }
+        if (job.state == Job.State.FAILED && job.kind == "download") {
+            Spacer(Modifier.height(10.dp))
+            val err = job.error ?: ""
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                job.retry?.let { r -> SmallAction("Try again", R.drawable.ic_download) { r() } }
+                if (err.contains("Sign in", true) || err.contains("bot", true) || err.contains("403")) SmallAction("Sign in to YouTube", R.drawable.ic_play) {
+                    ctx.startActivity(android.content.Intent(ctx, com.mediaflow.mobile.LoginActivity::class.java))
+                }
+            }
         }
         if (job.state == Job.State.DONE && job.outputs.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))

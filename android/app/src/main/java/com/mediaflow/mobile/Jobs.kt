@@ -20,6 +20,7 @@ class Job(val id: String, val kind: String, title: String) {
     var error by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Pair<Uri, String>>() // uri, file name
     var worker: CJob? = null
+    var retry: (() -> Unit)? = null
     enum class State { RUNNING, DONE, FAILED, CANCELED }
 }
 

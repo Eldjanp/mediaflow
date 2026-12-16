@@ -29,6 +29,8 @@ class MediaFlowApp : Application() {
                 try { Aria2c.init(this@MediaFlowApp) } catch (_: Throwable) {}
                 engineReady.value = true
                 ytdlpVersion.value = YoutubeDL.versionName(this@MediaFlowApp) ?: ""
+                // keep yt-dlp fresh: sites like YouTube change often (at most once a day)
+                Downloader.updateEngine(this@MediaFlowApp)
             } catch (e: Throwable) {
                 engineError.value = e.message ?: e.toString()
             }

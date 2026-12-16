@@ -11,6 +11,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mediaflow.mobile.MediaFlowApp
+import com.mediaflow.mobile.Downloader
+import com.mediaflow.mobile.LoginActivity
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import com.mediaflow.mobile.R
 import com.mediaflow.mobile.Storage
 import com.yausername.youtubedl_android.YoutubeDL
@@ -58,6 +63,19 @@ fun SettingsScreen() {
                 }
             }
             if (msg.isNotEmpty()) Text(msg, fontSize = 13.sp, modifier = Modifier.padding(top = 8.dp))
+        }
+        MfCard {
+            var signed by remember { mutableStateOf(Downloader.cookieFile(ctx).length() > 0) }
+            val login = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { signed = Downloader.cookieFile(ctx).length() > 0 }
+            Text("YouTube account", fontWeight = FontWeight.Bold)
+            Text(
+                if (signed) "Signed in ✓ Downloads use your login, so YouTube does not ask “confirm you're not a bot”."
+                else "If YouTube says “confirm you're not a bot” or “sign in”, sign in here once. Your login stays only on this phone.",
+                color = if (signed) Good else Muted, fontSize = 13.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            GradientButton(if (signed) "Sign in again" else "Sign in to YouTube", R.drawable.ic_play) { login.launch(Intent(ctx, LoginActivity::class.java)) }
+            if (signed) OutlinedButton(onClick = { LoginActivity.signOut(ctx); signed = false }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Sign out") }
         }
         MfCard {
             Text("Your files", fontWeight = FontWeight.Bold)
