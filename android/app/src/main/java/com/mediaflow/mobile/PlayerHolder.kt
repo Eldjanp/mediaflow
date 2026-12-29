@@ -76,7 +76,7 @@ object PlayerHolder {
             override fun onIsPlayingChanged(playing: Boolean) { isPlaying = playing; if (!playing) savePos() }
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 val i = p.currentMediaItemIndex
-                queue.getOrNull(i)?.let { setCurrent(it) }
+                queue.getOrNull(i)?.let { selectItem(it) }
                 abA = null; abB = null
                 if (sleepAt == -1L && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) { p.pause(); sleepAt = null }
             }
@@ -107,7 +107,7 @@ object PlayerHolder {
         }, 250)
     }
 
-    private fun setCurrent(it: PItem) {
+    private fun selectItem(it: PItem) {
         current = it
         error = null
         subCues.clear(); subName = null; subDelay = 0.0
@@ -121,7 +121,7 @@ object PlayerHolder {
         queue.clear(); queue.addAll(items)
         p.setMediaItems(items.map { item(it) }, index.coerceIn(0, items.size - 1), resumePos(items[index.coerceIn(0, items.size - 1)].uri))
         p.prepare(); p.play()
-        setCurrent(items[index.coerceIn(0, items.size - 1)])
+        selectItem(items[index.coerceIn(0, items.size - 1)])
         addRecent(items[index.coerceIn(0, items.size - 1)])
         fullscreen = full && !items[index.coerceIn(0, items.size - 1)].isAudio
         try { app.startService(Intent(app, PlaybackService::class.java)) } catch (_: Exception) {}
