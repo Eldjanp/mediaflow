@@ -531,7 +531,7 @@ object Converter {
         if (song != null) args += listOf("-map", "0:v", "-map", "1:a", "-af", "afade=t=out:st=${f3((total - 2).coerceAtLeast(0.0))}:d=2", "-c:a", "aac", "-b:a", "192k")
         args += listOf("-movflags", "+faststart", out.path)
         job.status = "Making the video…"
-        val r = Ffmpeg.run(ctx, args, total) { job.progress = 0.3f + it * 0.7f; Jobs.refreshNotification(ctx) }
+        val r = Ffmpeg.run(ctx, args, total, onProgress = { job.progress = 0.3f + it * 0.7f; Jobs.refreshNotification(ctx) })
         if (r.code != 0 || !out.exists() || out.length() == 0L) throw Exception("The video failed: " + lastLines(r.log))
         return out
     }

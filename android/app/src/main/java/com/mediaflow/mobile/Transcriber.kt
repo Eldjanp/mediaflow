@@ -171,7 +171,7 @@ object Transcriber {
 
     private fun ff(app: Context, p: TProject, args: List<String>, dur: Double, prog: (Float) -> Unit): Ffmpeg.Result {
         if (isCanceled(p.id)) throw CanceledError()
-        val r = Ffmpeg.run(app, args, dur, prog) { procs[p.id] = it }
+        val r = Ffmpeg.run(app, args, dur, prog, onProcess = { procs[p.id] = it })
         procs.remove(p.id)
         if (isCanceled(p.id)) throw CanceledError()
         return r
