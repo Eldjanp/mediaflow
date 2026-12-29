@@ -6,6 +6,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -35,6 +36,24 @@ fun SettingsScreen() {
     val appVer = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "" } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        MfCard {
+            Text("Transcription & translation", fontWeight = FontWeight.Bold)
+            Text("Speech to text uses Groq (free key). Translation uses Google Translate automatically – no key needed.", color = Muted, fontSize = 13.sp)
+            Spacer(Modifier.height(8.dp))
+            GroqKeyBox { }
+            var model by remember { mutableStateOf(com.mediaflow.mobile.AiPrefs.model(ctx)) }
+            FieldLabel("Whisper model")
+            Chips(listOf("whisper-large-v3" to "Best quality", "whisper-large-v3-turbo" to "Faster"), model) { model = it; com.mediaflow.mobile.AiPrefs.setModel(ctx, it) }
+        }
+        MfCard {
+            val pp = ctx.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)
+            var pip by remember { mutableStateOf(pp.getBoolean("autoPip", true)) }
+            var bgv by remember { mutableStateOf(pp.getBoolean("bgVideo", false)) }
+            Text("Player", fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.CenterVertically) { Switch(pip, { pip = it; pp.edit().putBoolean("autoPip", it).apply() }); Spacer(Modifier.width(8.dp)); Text("Small window (picture-in-picture) when I leave a playing video", fontSize = 13.sp) }
+            Row(verticalAlignment = Alignment.CenterVertically) { Switch(bgv, { bgv = it; pp.edit().putBoolean("bgVideo", it).apply() }); Spacer(Modifier.width(8.dp)); Text("Keep the sound of videos playing in the background", fontSize = 13.sp) }
+            Text("Tip: to always open videos with MediaFlow, open a video from the file manager and choose MediaFlow → “Always”.", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        }
         MfCard {
             Text("Appearance", fontWeight = FontWeight.Bold)
             Text("Dark or light look for the app.", color = Muted, fontSize = 13.sp)

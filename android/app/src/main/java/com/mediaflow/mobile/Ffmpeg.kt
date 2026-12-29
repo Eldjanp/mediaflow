@@ -13,14 +13,14 @@ object Ffmpeg {
 
     class Result(val code: Int, val log: String)
 
-    fun run(ctx: Context, args: List<String>, durationSec: Double = 0.0, onProgress: (Float) -> Unit = {}): Result {
+    fun run(ctx: Context, args: List<String>, durationSec: Double = 0.0, onProgress: (Float) -> Unit = {}, onProcess: ((Process) -> Unit)? = null): Result {
         val cmd = mutableListOf(bin(ctx).absolutePath, "-hide_banner", "-nostdin", "-y")
         cmd.addAll(args)
         val pb = ProcessBuilder(cmd).redirectErrorStream(true)
         pb.environment()["LD_LIBRARY_PATH"] = libDir(ctx).absolutePath
         pb.environment()["TMPDIR"] = ctx.cacheDir.absolutePath
         val p = pb.start()
-        current = p
+        if (onProcess != null) onProcess(p) else current = p
         val log = StringBuilder()
         val re = Regex("time=(\\d+):(\\d+):(\\d+(?:\\.\\d+)?)")
         p.inputStream.bufferedReader().useLines { lines ->
@@ -33,7 +33,7 @@ object Ffmpeg {
             }
         }
         val code = p.waitFor()
-        current = null
+        if (onProcess == null) current = null
         return Result(code, log.toString())
     }
 

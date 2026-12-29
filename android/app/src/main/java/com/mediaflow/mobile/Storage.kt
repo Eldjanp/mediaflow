@@ -65,6 +65,8 @@ object Storage {
     }
 
     fun open(ctx: Context, uri: Uri, name: String) {
+        val m = mimeOf(name)
+        if (m.startsWith("video") || m.startsWith("audio")) { PlayerHolder.open(ctx, listOf(PItem(uri, name.substringBeforeLast('.'), null, m.startsWith("audio")))); return }
         val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mimeOf(name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         try { ctx.startActivity(Intent.createChooser(i, "Open with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
     }

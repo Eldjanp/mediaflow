@@ -27,10 +27,11 @@ class Job(val id: String, val kind: String, title: String) {
 object Jobs {
     val downloads = mutableStateListOf<Job>()
     val conversions = mutableStateListOf<Job>()
+    val transcriptions = mutableStateListOf<Job>()
 
     suspend fun add(list: MutableList<Job>, j: Job) = withContext(Dispatchers.Main) { list.add(0, j) }
 
-    fun running(): List<Job> = (downloads + conversions).filter { it.state == Job.State.RUNNING }
+    fun running(): List<Job> = (downloads + conversions + transcriptions).filter { it.state == Job.State.RUNNING }
 
     /** Foreground notification follows the running jobs. */
     fun refreshNotification(ctx: Context) {

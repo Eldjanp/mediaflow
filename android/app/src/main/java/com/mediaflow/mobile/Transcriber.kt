@@ -1,0 +1,434 @@
+package com.mediaflow.mobile
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.Locale
+import java.util.UUID
+
+/** How the subtitles look in the video. */
+data class SubStyle(
+    val show: String = "translation",   // original | translation | both
+    val size: String = "m",              // s | m | l | xl
+    val color: String = "white",         // white | yellow | cyan
+    val bg: String = "outline",          // outline | box | none
+    val pos: String = "bottom",          // bottom | top
+    val names: Boolean = false,          // write the speaker name before the line
+    val colors: Boolean = true,          // a different colour per speaker
+    val output: String = "burn",         // burn | soft | srt
+    val res: String = "orig",            // orig | 720 | 1080
+) {
+    fun toJson() = JSONObject().put("show", show).put("size", size).put("color", color).put("bg", bg).put("pos", pos).put("names", names).put("colors", colors).put("output", output).put("res", res)
+    companion object {
+        fun from(o: JSONObject?) = if (o == null) SubStyle() else SubStyle(o.optString("show", "translation"), o.optString("size", "m"), o.optString("color", "white"), o.optString("bg", "outline"), o.optString("pos", "bottom"), o.optBoolean("names", false), o.optBoolean("colors", true), o.optString("output", "burn"), o.optString("res", "orig"))
+    }
+}
+
+/** A transcription that stays on the phone until it is deleted (so it can be edited and played again). */
+class TProject(val id: String, val dir: File) {
+    var title by mutableStateOf("")
+    var sourceName = ""
+    var lang = "auto"          // language chosen
+    var detected = ""          // language found by Whisper
+    var target = ""            // translation language ("" = none)
+    var speakersMode = "auto"  // off | auto | 2..6
+    var duration = 0.0
+    var created = System.currentTimeMillis()
+    var style by mutableStateOf(SubStyle())
+    val cues = mutableStateListOf<Cue>()
+    val names = mutableStateListOf<String>()
+    var videoUri by mutableStateOf<String?>(null)   // last video with subtitles (in Download/MediaFlow)
+    var ready by mutableStateOf(false)               // the transcription finished
+    val source get() = dir.listFiles()?.firstOrNull { it.name.startsWith("source.") }
+
+    fun hasTranslation() = cues.any { !it.translation.isNullOrBlank() }
+    fun showMode() = if (!hasTranslation()) "original" else style.show
+
+    fun save() {
+        val o = JSONObject().put("title", title).put("sourceName", sourceName).put("lang", lang).put("detected", detected).put("target", target)
+            .put("speakersMode", speakersMode).put("duration", duration).put("created", created).put("style", style.toJson())
+            .put("cues", Subs.toJson(cues)).put("names", JSONArray(names.toList())).put("videoUri", videoUri ?: "").put("ready", ready)
+        File(dir, "project.json.tmp").apply { writeText(o.toString()); renameTo(File(dir, "project.json")) }
+    }
+
+    /** Subtitle file for the player (the way the style shows them). */
+    fun playerSrt(): File = File(dir, "player.srt").apply { writeText(Subs.toSrt(cues, showMode(), names, style.names)) }
+
+    companion object {
+        fun load(dir: File): TProject? = try {
+            val o = JSONObject(File(dir, "project.json").readText())
+            TProject(dir.name, dir).apply {
+                title = o.optString("title"); sourceName = o.optString("sourceName"); lang = o.optString("lang", "auto"); detected = o.optString("detected")
+                target = o.optString("target"); speakersMode = o.optString("speakersMode", "auto"); duration = o.optDouble("duration", 0.0)
+                created = o.optLong("created", dir.lastModified()); style = SubStyle.from(o.optJSONObject("style"))
+                cues.addAll(Subs.fromJson(o.optJSONArray("cues") ?: JSONArray()))
+                o.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) names += a.getString(i) }
+                videoUri = o.optString("videoUri").ifEmpty { null }; ready = o.optBoolean("ready", cues.isNotEmpty())
+            }
+        } catch (_: Exception) { null }
+    }
+}
+
+object Transcriber {
+    val projects = mutableStateListOf<TProject>()
+    /** project id → its running job */
+    val running = mutableStateOf(mapOf<String, Job>())
+    private val procs = HashMap<String, Process>()
+    private val canceled = HashSet<String>()
+
+    fun root(ctx: Context) = File(ctx.filesDir, "transcripts").apply { mkdirs() }
+
+    fun loadAll(ctx: Context) {
+        if (projects.isNotEmpty()) return
+        val list = root(ctx).listFiles()?.filter { it.isDirectory }?.mapNotNull { TProject.load(it) }?.sortedByDescending { it.created } ?: emptyList()
+        projects.addAll(list)
+    }
+
+    fun delete(p: TProject) { cancel(p); projects.remove(p); p.dir.deleteRecursively() }
+
+    fun cancel(p: TProject) {
+        synchronized(canceled) { canceled += p.id }
+        procs[p.id]?.destroy()
+        running.value[p.id]?.let { it.state = Job.State.CANCELED; it.status = "Canceled" }
+    }
+
+    private fun isCanceled(id: String) = synchronized(canceled) { id in canceled }
+
+    data class Options(val lang: String, val target: String, val speakers: String, val style: SubStyle)
+
+    /** Import → analyse → find speakers → transcribe → translate → subtitles into the video. */
+    fun start(ctx: Context, uri: Uri, o: Options) {
+        val app = ctx.applicationContext
+        val id = UUID.randomUUID().toString().take(12)
+        val p = TProject(id, File(root(app), id).apply { mkdirs() })
+        p.sourceName = Storage.displayName(app, uri); p.title = p.sourceName.substringBeforeLast('.')
+        p.lang = o.lang; p.target = o.target; p.speakersMode = o.speakers; p.style = o.style
+        p.save()
+        projects.add(0, p)
+        launch(app, p, "Transcribe") { job -> transcribe(app, p, uri, job); render(app, p, job) }
+    }
+
+    /** Make the video / files again after editing the text or the style. */
+    fun rerender(ctx: Context, p: TProject) = launch(ctx.applicationContext, p, "Subtitles") { job -> render(ctx.applicationContext, p, job) }
+
+    /** Translate again (another language) and make the files again. */
+    fun retranslate(ctx: Context, p: TProject, target: String) = launch(ctx.applicationContext, p, "Translate") { job ->
+        p.target = target
+        translate(p, job)
+        render(ctx.applicationContext, p, job)
+    }
+
+    private fun launch(app: Context, p: TProject, what: String, block: suspend (Job) -> Unit) {
+        if (running.value.containsKey(p.id)) return
+        synchronized(canceled) { canceled -= p.id }
+        val job = Job(p.id, "transcribe", "$what · ${p.title}")
+        running.value = running.value + (p.id to job)
+        MediaFlowApp.scope.launch {
+            Jobs.add(Jobs.transcriptions, job)
+            job.worker = MediaFlowApp.scope.launch(Dispatchers.IO) {
+                try {
+                    var waited = 0
+                    while (!MediaFlowApp.engineReady.value && MediaFlowApp.engineError.value == null && waited < 600) { job.status = "Preparing…"; kotlinx.coroutines.delay(500); waited++ }
+                    block(job)
+                    job.progress = 1f; job.state = Job.State.DONE
+                    if (job.status.isBlank() || !job.status.startsWith("Saved")) job.status = "Done"
+                    WorkService.done(app, "Subtitles ready", p.title)
+                } catch (e: Throwable) {
+                    if (e is CanceledError || isCanceled(p.id)) { job.state = Job.State.CANCELED; job.status = "Canceled" }
+                    else { job.state = Job.State.FAILED; job.status = "Failed"; job.error = (if (e is OutOfMemoryError) "Not enough memory on the phone." else e.message ?: e.toString()).take(400) }
+                } finally {
+                    File(p.dir, "audio.pcm").delete()
+                    p.dir.listFiles()?.filter { it.name.startsWith("piece") || it.name.startsWith("sub_") || it.name == "list.txt" }?.forEach { it.delete() }
+                    File(p.dir, "png").deleteRecursively()
+                    p.save()
+                    withContext(Dispatchers.Main) { running.value = running.value - p.id }
+                    Jobs.refreshNotification(app)
+                }
+            }
+        }
+    }
+
+    private fun step(app: Context, job: Job, status: String, prog: Float) { job.status = status; job.progress = prog; Jobs.refreshNotification(app) }
+
+    private fun ff(app: Context, p: TProject, args: List<String>, dur: Double, prog: (Float) -> Unit): Ffmpeg.Result {
+        if (isCanceled(p.id)) throw CanceledError()
+        val r = Ffmpeg.run(app, args, dur, prog) { procs[p.id] = it }
+        procs.remove(p.id)
+        if (isCanceled(p.id)) throw CanceledError()
+        return r
+    }
+
+    private suspend fun transcribe(app: Context, p: TProject, uri: Uri, job: Job) {
+        // 1. the video is copied into the app, so it can be edited and played later
+        step(app, job, "Importing the video…", -1f)
+        val ext = p.sourceName.substringAfterLast('.', "mp4").lowercase().take(5)
+        val src = File(p.dir, "source.$ext")
+        app.contentResolver.openInputStream(uri)!!.use { i -> src.outputStream().use { i.copyTo(it, 1 shl 16) } }
+        p.duration = Converter.durationOf(app, Uri.fromFile(src))
+        // 2. audio for analysis and for Whisper
+        val pcm = File(p.dir, "audio.pcm")
+        step(app, job, "Reading the audio…", 0f)
+        var r = ff(app, p, listOf("-i", src.path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", pcm.path), p.duration) { job.progress = it * 0.08f; Jobs.refreshNotification(app) }
+        if (r.code != 0 || pcm.length() < 3200) throw Exception(if (r.log.contains("does not contain any stream") || r.log.contains("matches no streams")) "This video has no sound." else "Could not read the audio: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
+        if (p.duration <= 0) p.duration = pcm.length() / 32000.0
+        // 3. analyse: pauses (to cut long audio) and voices (for the speakers)
+        step(app, job, "Analysing the audio…", 0.08f)
+        val an = AudioAnalysis.run(pcm, { job.progress = 0.08f + it * 0.1f; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+        val pieces = an.cuts(600.0)
+        // 4. transcribe piece by piece
+        val segs = mutableListOf<JSONObject>(); val words = mutableListOf<JSONObject>()
+        val useMp3 = Ffmpeg.has(app, "libmp3lame")
+        var lang = p.lang
+        pieces.forEachIndexed { i, (a, b) ->
+            val base = 0.18f + 0.62f * i / pieces.size
+            step(app, job, if (pieces.size > 1) "Transcribing part ${i + 1}/${pieces.size} (Groq)…" else "Transcribing (Groq)…", base)
+            val piece = File(p.dir, "piece$i." + if (useMp3) "mp3" else "m4a")
+            r = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(a), "-t", f3(b - a), "-i", pcm.path) +
+                (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
+            if (r.code != 0) throw Exception("Could not prepare the audio part ${i + 1}")
+            val res = Cloud.transcribe(app, piece, lang, { s -> job.status = s; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+            piece.delete()
+            val dl = LANG_CODES[res.optString("language").lowercase()] ?: res.optString("language").take(2)
+            if (i == 0 && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl }
+            res.optJSONArray("segments")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { s -> s.put("start", s.getDouble("start") + a); s.put("end", s.getDouble("end") + a); segs += s } }
+            res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { w -> w.put("start", w.getDouble("start") + a); w.put("end", w.getDouble("end") + a); words += w } }
+        }
+        val cues = buildCues(segs, words)
+        if (cues.isEmpty()) throw Exception("No speech was found in this video.")
+        // 5. speakers
+        if (p.speakersMode != "off") {
+            step(app, job, "Detecting the speakers…", 0.82f)
+            val n = Speakers.detect(an, cues, p.speakersMode.toIntOrNull() ?: 0)
+            withContext(Dispatchers.Main) { p.names.clear(); for (k in 0 until n) p.names += "Speaker ${k + 1}" }
+        }
+        withContext(Dispatchers.Main) { p.cues.clear(); p.cues.addAll(cues); p.ready = true }
+        pcm.delete()
+        p.save()
+        // 6. translation
+        translate(p, job)
+    }
+
+    private suspend fun translate(p: TProject, job: Job) {
+        if (p.target.isEmpty() || p.target == p.detected) { p.cues.forEach { it.translation = null }; return }
+        job.status = "Translating to ${Cloud.LANGS.firstOrNull { it.first == p.target }?.second ?: p.target} (Google Translate)…"
+        val list = p.cues.toList()
+        val tr = Cloud.translate(list.map { it.text }, p.target, { job.progress = 0.84f + it * 0.1f }) { isCanceled(p.id) }
+        withContext(Dispatchers.Main) {
+            list.forEachIndexed { i, c -> c.translation = tr[i] }
+            // force the list to update
+            val copy = p.cues.toList(); p.cues.clear(); p.cues.addAll(copy)
+        }
+        p.save()
+    }
+
+    /** Subtitle files + the video with subtitles (as chosen in the style). */
+    private suspend fun render(app: Context, p: TProject, job: Job) {
+        val st = p.style
+        val mode = p.showMode()
+        val base = p.title.replace(Regex("[\\\\/:*?\"<>|]"), " ").trim().ifEmpty { "video" }
+        // subtitle files
+        step(app, job, "Saving the subtitles…", 0.94f)
+        val tag = if (mode == "original") (p.detected.ifEmpty { "orig" }) else if (mode == "both") "${p.target}+${p.detected}" else p.target
+        val srt = File(p.dir, "sub_$base.$tag.srt").apply { writeText(Subs.toSrt(p.cues, mode, p.names, st.names)) }
+        val outs = mutableListOf(srt)
+        if (p.hasTranslation() && mode != "original") outs += File(p.dir, "sub_$base.${p.detected.ifEmpty { "orig" }}.srt").apply { writeText(Subs.toSrt(p.cues, "original", p.names, st.names)) }
+        outs += File(p.dir, "sub_$base.txt").apply { writeText(Subs.toTxt(p.cues, if (mode == "original") "original" else "translation", p.names, p.names.size > 1)) }
+        for (f in outs) Storage.publish(app, f, f.name.removePrefix("sub_"))
+        val src = p.source ?: throw Exception("The original video was removed")
+        if (st.output == "srt") { job.status = "Saved ${outs.size} subtitle files in Download/MediaFlow"; return }
+        val isVideo = hasVideo(app, src)
+        if (!isVideo) { job.status = "Saved the subtitles (the file has no picture)"; return }
+        val out: File
+        if (st.output == "soft") {
+            step(app, job, "Adding the subtitles to the video…", -1f)
+            val mkv = src.extension.lowercase() in setOf("mkv", "webm")
+            out = File(p.dir, "sub_$base (subtitles).${if (mkv) "mkv" else "mp4"}")
+            val r = ff(app, p, listOf("-i", src.path, "-i", srt.path, "-map", "0:v:0", "-map", "0:a?", "-map", "1:0", "-c:v", "copy", "-c:a", if (mkv) "copy" else "aac", "-c:s", if (mkv) "srt" else "mov_text",
+                "-metadata:s:s:0", "language=${iso3(if (mode == "original") p.detected else p.target)}") + (if (mkv) emptyList() else listOf("-movflags", "+faststart")) + out.path, p.duration) { job.progress = it; Jobs.refreshNotification(app) }
+            if (r.code != 0 || !out.exists()) throw Exception("Could not add the subtitles: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
+        } else {
+            out = burn(app, p, src, base, job)
+        }
+        step(app, job, "Saving the video…", 0.99f)
+        val uri = Storage.publish(app, out, out.name.removePrefix("sub_"))
+        out.delete()
+        p.videoUri = uri.toString()
+        job.outputs.add(uri to out.name.removePrefix("sub_"))
+        job.status = "Saved in Download/MediaFlow"
+    }
+
+    private fun hasVideo(ctx: Context, f: File) = try {
+        MediaMetadataRetriever().run { setDataSource(f.path); val v = extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO); release(); v == "yes" }
+    } catch (_: Exception) { true }
+
+    /** Draws every line as a picture and lays the pictures over the video with ffmpeg. */
+    private fun burn(app: Context, p: TProject, src: File, base: String, job: Job): File {
+        step(app, job, "Drawing the subtitles…", 0f)
+        val mmr = MediaMetadataRetriever(); mmr.setDataSource(src.path)
+        var w = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 1280
+        var h = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 720
+        val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+        mmr.release()
+        if (rot == 90 || rot == 270) { val t = w; w = h; h = t }
+        // smaller output: scale first, draw subtitles at the final size
+        val limit = p.style.res.toIntOrNull()
+        var scale: String? = null
+        if (limit != null && minOf(w, h) > limit) {
+            val k = limit.toDouble() / minOf(w, h)
+            w = ((w * k).toInt() / 2) * 2; h = ((h * k).toInt() / 2) * 2
+            scale = "scale=$w:$h"
+        }
+        val st = p.style
+        val mode = p.showMode()
+        val short = minOf(w, h).toFloat()
+        val fontPx = short * when (st.size) { "s" -> 0.042f; "l" -> 0.068f; "xl" -> 0.082f; else -> 0.054f }
+        val bandH = (minOf(h * 0.45f, fontPx * 1.3f * (if (mode == "both") 5.2f else 3.4f) + fontPx)).toInt().coerceAtLeast(16) / 2 * 2
+        val margin = (h * 0.045f).toInt()
+        val pngDir = File(p.dir, "png").apply { deleteRecursively(); mkdirs() }
+        val blank = File(pngDir, "blank.png")
+        Bitmap.createBitmap(w, bandH, Bitmap.Config.ARGB_8888).apply { blank.outputStream().use { o -> compress(Bitmap.CompressFormat.PNG, 100, o) }; recycle() }
+        val list = StringBuilder("ffconcat version 1.0\n")
+        var t = 0.0
+        val cues = p.cues.toList().sortedBy { it.start }
+        cues.forEachIndexed { i, c ->
+            val s = maxOf(c.start, t)
+            val e = minOf(c.end, cues.getOrNull(i + 1)?.start ?: c.end).coerceAtLeast(s + 0.05)
+            if (s - t > 0.001) list.append("file '${blank.path}'\nduration ${f3(s - t)}\n")
+            val f = File(pngDir, "c$i.png")
+            drawCue(c, p, w, bandH, fontPx, f)
+            list.append("file '${f.path}'\nduration ${f3(e - s)}\n")
+            t = e
+            if (i % 20 == 0) { job.progress = 0.15f * i / cues.size; Jobs.refreshNotification(app); if (isCanceled(p.id)) throw CanceledError() }
+        }
+        list.append("file '${blank.path}'\nduration ${f3(maxOf(1.0, p.duration - t + 1))}\nfile '${blank.path}'\n")
+        val lf = File(p.dir, "list.txt").apply { writeText(list.toString()) }
+        val y = if (st.pos == "top") "$margin" else "H-h-$margin"
+        val pre = if (scale != null) "[0:v]$scale[b];[b]" else "[0:v]"
+        val out = File(p.dir, "sub_$base (subtitles).mp4")
+        step(app, job, "Putting the subtitles into the video…", 0.15f)
+        val r = ff(app, p, listOf("-i", src.path, "-f", "concat", "-safe", "0", "-i", lf.path,
+            "-filter_complex", "[1:v]format=rgba[s];$pre[s]overlay=0:$y:eof_action=pass:repeatlast=0:format=auto,format=yuv420p[v]",
+            "-map", "[v]", "-map", "0:a?") + Ffmpeg.h264(app, 21) + listOf("-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out.path), p.duration) { job.progress = 0.15f + it * 0.84f; Jobs.refreshNotification(app) }
+        pngDir.deleteRecursively(); lf.delete()
+        if (r.code != 0 || !out.exists() || out.length() == 0L) throw Exception("Could not make the video: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
+        return out
+    }
+
+    val SPEAKER_COLORS = intArrayOf(Color.WHITE, Color.rgb(255, 214, 10), Color.rgb(80, 220, 255), Color.rgb(140, 255, 120), Color.rgb(255, 150, 200), Color.rgb(255, 170, 90))
+
+    private fun drawCue(c: Cue, p: TProject, w: Int, bandH: Int, fontPx: Float, out: File) {
+        val st = p.style
+        val mode = p.showMode()
+        val baseColor = when (st.color) { "yellow" -> Color.rgb(255, 214, 10); "cyan" -> Color.rgb(80, 220, 255); else -> Color.WHITE }
+        val col = if (st.colors && p.names.size > 1 && c.speaker >= 0) SPEAKER_COLORS[c.speaker % SPEAKER_COLORS.size].let { if (c.speaker == 0) baseColor else it } else baseColor
+        val name = if (st.names && c.speaker >= 0 && p.names.isNotEmpty()) p.names.getOrElse(c.speaker) { "Speaker ${c.speaker + 1}" } + ": " else ""
+        val main = name + (if (mode == "original") c.text else c.translation ?: c.text).trim()
+        val second = if (mode == "both" && !c.translation.isNullOrBlank()) c.text.trim() else null
+        val bmp = Bitmap.createBitmap(w, bandH, Bitmap.Config.ARGB_8888)
+        val cv = Canvas(bmp)
+        val maxW = (w * 0.9f).toInt()
+        var fs = fontPx
+        fun layouts(size: Float): List<Pair<StaticLayout, TextPaint>> {
+            val pts = mutableListOf<Pair<String, Float>>(main to size)
+            if (second != null) pts += second to size * 0.78f
+            return pts.map { (txt, sz) ->
+                val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { textSize = sz; typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD) }
+                StaticLayout.Builder.obtain(txt, 0, txt.length, tp, maxW).setAlignment(Layout.Alignment.ALIGN_CENTER).setLineSpacing(0f, 1.05f).build() to tp
+            }
+        }
+        var ls = layouts(fs)
+        while (ls.sumOf { it.first.height } + fs * 0.6f > bandH && fs > 10) { fs *= 0.9f; ls = layouts(fs) }
+        val total = ls.sumOf { it.first.height } + (ls.size - 1) * (fs * 0.15f).toInt()
+        var y = if (st.pos == "top") (fs * 0.3f) else bandH - total - fs * 0.3f
+        ls.forEachIndexed { i, (l, tp) ->
+            val left = (w - maxW) / 2f
+            if (st.bg == "box") {
+                var minL = Float.MAX_VALUE; var maxR = 0f
+                for (k in 0 until l.lineCount) { minL = minOf(minL, l.getLineLeft(k)); maxR = maxOf(maxR, l.getLineRight(k)) }
+                val pad = tp.textSize * 0.3f
+                cv.drawRoundRect(RectF(left + minL - pad, y - pad * 0.5f, left + maxR + pad, y + l.height + pad * 0.5f), pad, pad, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(170, 0, 0, 0) })
+            }
+            cv.save(); cv.translate(left, y)
+            if (st.bg == "outline") {
+                tp.style = Paint.Style.STROKE; tp.strokeWidth = tp.textSize * 0.14f; tp.strokeJoin = Paint.Join.ROUND; tp.color = Color.BLACK
+                l.draw(cv)
+            }
+            tp.style = Paint.Style.FILL; tp.color = if (i == 0) col else Color.rgb(225, 225, 225)
+            if (st.bg == "none") tp.setShadowLayer(tp.textSize * 0.12f, 0f, tp.textSize * 0.05f, Color.BLACK)
+            l.draw(cv)
+            cv.restore()
+            y += l.height + fs * 0.15f
+        }
+        out.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bmp.recycle()
+    }
+
+    // ----------------------------------------------------------- lines from Whisper words
+    private fun buildCues(segs: List<JSONObject>, words: List<JSONObject>): MutableList<Cue> {
+        val maxChars = 84
+        val bad = segs.filter { it.optDouble("no_speech_prob", 0.0) > 0.6 && it.optDouble("avg_logprob", 0.0) < -0.8 }.map { it.getDouble("start") to it.getDouble("end") }
+        fun inBad(t: Double) = bad.any { t >= it.first && t <= it.second }
+        val cues = mutableListOf<Cue>()
+        if (words.isNotEmpty()) {
+            var cur: Cue? = null
+            for (w in words.sortedBy { it.getDouble("start") }) {
+                val tx = w.optString("word").trim()
+                val s = w.getDouble("start"); val e = w.getDouble("end")
+                if (tx.isEmpty() || inBad((s + e) / 2)) continue
+                val c = cur
+                if (c == null) { cur = Cue(s, e, tx); continue }
+                val cand = c.text + " " + tx
+                val endsSentence = Regex("[.?!…]$").containsMatchIn(c.text)
+                if (cand.length > maxChars || s - c.end > 1.0 || e - c.start > 7 || (endsSentence && c.text.length > maxChars * 0.35)) { cues += c; cur = Cue(s, e, tx) }
+                else { c.text = cand; c.end = e }
+            }
+            cur?.let { cues += it }
+        } else {
+            for (s in segs) {
+                val t = s.optString("text").trim()
+                if (t.isEmpty() || (s.optDouble("no_speech_prob", 0.0) > 0.6 && s.optDouble("avg_logprob", 0.0) < -0.8)) continue
+                cues += Cue(s.getDouble("start"), s.getDouble("end"), t)
+            }
+        }
+        // two lines on screen: break long lines in the middle
+        cues.forEach { c ->
+            if (c.text.length > 42) {
+                val mid = c.text.length / 2
+                val sp = (0 until mid).map { mid - it }.firstOrNull { c.text.getOrNull(it) == ' ' } ?: c.text.indexOf(' ', mid)
+                if (sp > 0) c.text = c.text.substring(0, sp) + "\n" + c.text.substring(sp + 1)
+            }
+            if (c.end - c.start < 0.7) c.end = c.start + 0.7
+        }
+        // no overlaps
+        for (i in 0 until cues.size - 1) if (cues[i].end > cues[i + 1].start) cues[i].end = maxOf(cues[i].start + 0.2, cues[i + 1].start)
+        return cues
+    }
+
+    private fun f3(d: Double) = "%.3f".format(Locale.US, d)
+    private fun iso3(c: String) = try { Locale(c).isO3Language } catch (_: Exception) { "und" }
+
+    private val LANG_CODES = mapOf(
+        "albanian" to "sq", "english" to "en", "italian" to "it", "german" to "de", "french" to "fr", "spanish" to "es", "greek" to "el", "turkish" to "tr",
+        "serbian" to "sr", "croatian" to "hr", "bosnian" to "bs", "macedonian" to "mk", "romanian" to "ro", "russian" to "ru", "ukrainian" to "uk", "polish" to "pl",
+        "dutch" to "nl", "portuguese" to "pt", "swedish" to "sv", "arabic" to "ar", "chinese" to "zh", "japanese" to "ja", "korean" to "ko", "hindi" to "hi",
+    )
+}

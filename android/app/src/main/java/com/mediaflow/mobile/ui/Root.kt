@@ -25,8 +25,15 @@ fun MediaFlowRoot(act: MainActivity) {
         var settings by remember { mutableStateOf(false) }
         val shared by act.sharedUrl
         val sharedFiles by act.sharedFiles
+        val toTranscribe by act.transcribeUri
         LaunchedEffect(shared) { if (shared != null) { tab = 0; settings = false } }
-        LaunchedEffect(sharedFiles) { if (sharedFiles.isNotEmpty()) { tab = 1; settings = false } }
+        LaunchedEffect(sharedFiles) { if (sharedFiles.isNotEmpty()) { tab = 3; settings = false } }
+        LaunchedEffect(toTranscribe) { if (toTranscribe != null) { tab = 2; settings = false } }
+        LaunchedEffect(act.openPlayer.value) { if (act.openPlayer.value) { tab = 1; settings = false; act.openPlayer.value = false } }
+        if (com.mediaflow.mobile.PlayerHolder.fullscreen && com.mediaflow.mobile.PlayerHolder.current != null) {
+            PlayerFull(act.inPip.value) { u -> act.transcribeUri.value = u }
+            return@MediaFlowTheme
+        }
         Scaffold(
             containerColor = Bg,
             topBar = {
@@ -39,7 +46,7 @@ fun MediaFlowRoot(act: MainActivity) {
                             Spacer(Modifier.width(10.dp))
                             Column {
                                 Text("MediaFlow", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                                Text(if (settings) "Settings" else if (tab == 0) "Downloader" else "Converter", fontSize = 12.sp, color = Muted)
+                                Text(if (settings) "Settings" else listOf("Downloader", "Player", "Transcribe", "Converter")[tab], fontSize = 12.sp, color = Muted)
                             }
                         }
                     },
@@ -53,10 +60,10 @@ fun MediaFlowRoot(act: MainActivity) {
             },
             bottomBar = {
                 NavigationBar(containerColor = Bg2) {
-                    NavigationBarItem(selected = tab == 0 && !settings, onClick = { tab = 0; settings = false }, icon = { Icon(painterResource(R.drawable.ic_download), null) }, label = { Text("Downloads") },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = Acc.copy(alpha = .25f)))
-                    NavigationBarItem(selected = tab == 1 && !settings, onClick = { tab = 1; settings = false }, icon = { Icon(painterResource(R.drawable.ic_convert), null) }, label = { Text("Converter") },
-                        colors = NavigationBarItemDefaults.colors(indicatorColor = Acc.copy(alpha = .25f)))
+                    listOf(Triple("Downloads", R.drawable.ic_download, 0), Triple("Player", R.drawable.ic_play, 1), Triple("Transcribe", R.drawable.ic_mic, 2), Triple("Converter", R.drawable.ic_convert, 3)).forEach { (label, icon, i) ->
+                        NavigationBarItem(selected = tab == i && !settings, onClick = { tab = i; settings = false }, icon = { Icon(painterResource(icon), null) }, label = { Text(label, fontSize = 11.sp, maxLines = 1) },
+                            colors = NavigationBarItemDefaults.colors(indicatorColor = Acc.copy(alpha = .25f)))
+                    }
                 }
             },
         ) { pad ->
@@ -64,6 +71,8 @@ fun MediaFlowRoot(act: MainActivity) {
                 when {
                     settings -> SettingsScreen()
                     tab == 0 -> DownloadsScreen(shared) { act.sharedUrl.value = null }
+                    tab == 1 -> PlayerLibrary { u -> act.transcribeUri.value = u }
+                    tab == 2 -> TranscribeScreen(toTranscribe, { act.transcribeUri.value = null }) { settings = true }
                     else -> ConverterScreen(sharedFiles) { act.sharedFiles.value = emptyList() }
                 }
             }
