@@ -36,6 +36,23 @@ fun SettingsScreen() {
     val appVer = remember { try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "" } }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        val crashFile = java.io.File(ctx.filesDir, "crash.txt")
+        var crash by remember { mutableStateOf(if (crashFile.exists()) crashFile.readText() else null) }
+        crash?.let { c ->
+            MfCard {
+                Text("The app closed because of an error last time", fontWeight = FontWeight.Bold, color = com.mediaflow.mobile.ui.Bad)
+                Text("Copy the details and send them to fix it.", color = Muted, fontSize = 13.sp)
+                Text(c.take(700), fontSize = 10.sp, color = Muted, modifier = Modifier.padding(top = 6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    Button(onClick = {
+                        val cm = ctx.getSystemService(android.content.ClipboardManager::class.java)
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("MediaFlow error", c))
+                        android.widget.Toast.makeText(ctx, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                    }) { Text("Copy") }
+                    OutlinedButton(onClick = { crashFile.delete(); crash = null }) { Text("Clear") }
+                }
+            }
+        }
         MfCard {
             Text("Transcription & translation", fontWeight = FontWeight.Bold)
             Text("Speech to text uses Groq (free key). Translation uses Google Translate automatically – no key needed.", color = Muted, fontSize = 13.sp)

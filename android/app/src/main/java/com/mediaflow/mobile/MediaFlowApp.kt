@@ -17,6 +17,16 @@ class MediaFlowApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        PlayerHolder.init(this)
+        // keep the details of a crash, to show them in Settings on the next start
+        val prev = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { t, e ->
+            try {
+                val sw = java.io.StringWriter(); e.printStackTrace(java.io.PrintWriter(sw))
+                java.io.File(filesDir, "crash.txt").writeText("MediaFlow ${packageManager.getPackageInfo(packageName, 0).versionName} · Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}\n\n" + sw.toString().take(6000))
+            } catch (_: Throwable) {}
+            prev?.uncaughtException(t, e)
+        }
         if (Build.VERSION.SDK_INT >= 26) {
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(NotificationChannel(CHANNEL, "Downloads & conversions", NotificationManager.IMPORTANCE_LOW))

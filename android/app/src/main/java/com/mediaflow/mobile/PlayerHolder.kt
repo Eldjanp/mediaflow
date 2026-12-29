@@ -167,6 +167,7 @@ object PlayerHolder {
     fun setEq(i: Int) { eqPreset = i; try { equalizer?.let { if (i < 0) it.enabled = false else { it.usePreset(i.toShort()); it.enabled = true } } } catch (_: Exception) {} }
 
     // --- remember where each video was stopped, and the recent list
+    fun init(ctx: Context) { if (!::app.isInitialized) app = ctx.applicationContext }
     private fun prefs() = app.getSharedPreferences("player", Context.MODE_PRIVATE)
 
     fun savePos() {
@@ -180,7 +181,7 @@ object PlayerHolder {
     }
 
     fun resumePos(u: Uri): Long = if (!::app.isInitialized) 0 else prefs().getLong("pos:$u", 0)
-    fun progressOf(u: Uri): Float { val d = prefs().getLong("dur:$u", 0); return if (d <= 0) 0f else prefs().getLong("pos:$u", 0).toFloat() / d }
+    fun progressOf(u: Uri): Float { if (!::app.isInitialized) return 0f; val d = prefs().getLong("dur:$u", 0); return if (d <= 0) 0f else prefs().getLong("pos:$u", 0).toFloat() / d }
 
     private fun addRecent(i: PItem) {
         val a = try { JSONArray(prefs().getString("recent", "[]")) } catch (_: Exception) { JSONArray() }
