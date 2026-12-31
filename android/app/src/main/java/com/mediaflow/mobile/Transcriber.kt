@@ -219,7 +219,7 @@ object Transcriber {
             return n * an.win
         }
         var idx = 0
-        fun whisper(x: Double, y: Double, prompt: String?): MutableList<Cue> {
+        fun whisper(x: Double, y: Double, prompt: String?, strict: Boolean = false): MutableList<Cue> {
             val piece = File(p.dir, "piece${idx++}." + if (useMp3) "mp3" else "m4a")
             val rr = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(x), "-t", f3(y - x), "-i", pcm.path) +
                 (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
@@ -231,7 +231,7 @@ object Transcriber {
             val sg = mutableListOf<JSONObject>(); val wd = mutableListOf<JSONObject>()
             res.optJSONArray("segments")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); sg += o } }
             res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); wd += o } }
-            return buildCues(sg, wd)
+            return buildCues(sg, wd, strict)
         }
         pieces.forEachIndexed { i, (a, b) ->
             val base = 0.18f + 0.62f * i / pieces.size
@@ -242,18 +242,20 @@ object Transcriber {
             while (tries < 12) {
                 val edges = listOf(a) + pc.sortedBy { it.start }.flatMap { listOf(it.start, it.end) } + listOf(b)
                 val gap = edges.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
-                    .firstOrNull { (x, y) -> y - x >= 4.0 && speechIn(x, y) >= 2.0 && pc.none { c -> c.start >= x - 0.01 && c.end <= y + 0.01 && c.start > x } && !checked(x, y) } ?: break
+                    .firstOrNull { (x, y) -> y - x >= 6.0 && speechIn(x, y) >= 3.0 && pc.none { c -> c.start >= x - 0.01 && c.end <= y + 0.01 && c.start > x } && !checked(x, y) } ?: break
                 tries++
                 markChecked(gap.first, gap.second)
                 job.status = "Part ${i + 1}/${pieces.size}: checking missed speech at ${fmt(gap.first)}…"; Jobs.refreshNotification(app)
                 val gx = (gap.first - 0.4).coerceAtLeast(0.0); val gy = (gap.second + 0.4).coerceAtMost(an.duration)
-                val more = whisper(gx, gy, pc.lastOrNull { it.end <= gap.first + 0.5 }?.text?.replace('\n', ' ')?.takeLast(200))
+                val more = whisper(gx, gy, pc.lastOrNull { it.end <= gap.first + 0.5 }?.text?.replace('\n', ' ')?.takeLast(200), strict = true)
                 pc += more.filter { c -> c.start >= gap.first - 0.5 && c.end <= gap.second + 0.5 && pc.none { o -> o.start < c.end && c.start < o.end } }
             }
             cues += pc.sortedBy { it.start }
         }
         checkedGaps.clear()
         fixCues(cues)
+        // 4c. subtitles only while someone talks: trim lines to the sound, drop lines over silence
+        tighten(cues, an, thr)
         if (cues.isEmpty()) throw Exception("No speech was found in this video.")
         // 5. speakers
         if (p.speakersMode != "off") {
@@ -269,16 +271,72 @@ object Transcriber {
     }
 
     private suspend fun translate(p: TProject, job: Job) {
-        if (p.target.isEmpty() || p.target == p.detected) { p.cues.forEach { it.translation = null }; return }
-        job.status = "Translating to ${Cloud.LANGS.firstOrNull { it.first == p.target }?.second ?: p.target} (Google Translate)…"
+        if (p.target.isEmpty() || p.target == p.detected) { withContext(Dispatchers.Main) { p.cues.forEach { it.translation = null } }; return }
+        val app = MediaFlowApp.instance
+        val ai = AiPrefs.get(app, "trEngine", "google") == "ai"
+        val tname = Cloud.LANGS.firstOrNull { it.first == p.target }?.second ?: p.target
         val list = p.cues.toList()
-        val tr = Cloud.translate(list.map { it.text }, p.detected.takeIf { it.length == 2 } ?: "auto", p.target, { job.progress = 0.84f + it * 0.1f }) { isCanceled(p.id) }
+        val sl = p.detected.takeIf { it.length == 2 } ?: "auto"
+        val prog: (Float) -> Unit = { job.progress = 0.84f + it * 0.1f; Jobs.refreshNotification(app) }
+        val tr: List<String> = if (ai) {
+            job.status = "Translating to $tname (AI, Groq)…"
+            Cloud.translateAi(app, list.map { it.text.replace('\n', ' ') }, sl, p.target, prog) { isCanceled(p.id) }
+        } else {
+            job.status = "Translating to $tname (Google Translate)…"
+            translateBySentence(list, sl, p.target, prog) { isCanceled(p.id) }
+        }
         withContext(Dispatchers.Main) {
             list.forEachIndexed { i, c -> c.translation = tr[i] }
-            // force the list to update
             val copy = p.cues.toList(); p.cues.clear(); p.cues.addAll(copy)
         }
         p.save()
+    }
+
+    /**
+     * Google translates half-sentences badly. Lines that belong to one sentence are translated together,
+     * then the translation is shared out over the lines again.
+     */
+    private fun translateBySentence(cues: List<Cue>, sl: String, tl: String, prog: (Float) -> Unit, canceled: () -> Boolean): List<String> {
+        val groups = mutableListOf<MutableList<Int>>()
+        cues.forEachIndexed { i, c ->
+            val g = groups.lastOrNull()
+            val prev = if (i > 0) cues[i - 1] else null
+            val joins = g != null && prev != null && g.size < 5 && !Regex("[.?!…:;]$").containsMatchIn(prev.text.trim()) &&
+                c.start - prev.end < 1.5 && c.speaker == prev.speaker
+            if (joins) g!!.add(i) else groups += mutableListOf(i)
+        }
+        val texts = groups.map { g -> g.joinToString(" ") { cues[it].text.replace('\n', ' ').trim() } }
+        val trs = Cloud.translate(texts, sl, tl, prog, canceled)
+        val out = MutableList(cues.size) { "" }
+        groups.forEachIndexed { gi, g ->
+            if (g.size == 1) { out[g[0]] = trs[gi]; return@forEachIndexed }
+            val parts = splitLike(trs[gi], g.map { cues[it].text.replace('\n', ' ').trim().length })
+            g.forEachIndexed { k, ci -> out[ci] = parts[k] }
+        }
+        return out
+    }
+
+    /** Cuts [text] into pieces with the same proportions as [lens], at spaces (after a comma if one is near). */
+    private fun splitLike(text: String, lens: List<Int>): List<String> {
+        val t = text.trim()
+        val total = lens.sum().coerceAtLeast(1)
+        val cuts = mutableListOf<Int>()
+        var acc = 0
+        for (k in 0 until lens.size - 1) {
+            acc += lens[k]
+            val ideal = (t.length.toDouble() * acc / total).toInt().coerceIn(1, t.length - 1)
+            val from = (cuts.lastOrNull() ?: 0) + 1
+            val window = (maxOf(from, ideal - 14))..minOf(t.length - 1, ideal + 14)
+            val punct = window.filter { i -> t[i] == ' ' && i > 0 && t[i - 1] in ",;:—–" }.minByOrNull { kotlin.math.abs(it - ideal) }
+            val space = punct ?: (0..t.length).asSequence().flatMap { d -> sequenceOf(ideal - d, ideal + d) }.firstOrNull { it in from until t.length && t[it] == ' ' } ?: ideal
+            cuts += space.coerceAtLeast(from)
+        }
+        val res = mutableListOf<String>(); var st = 0
+        for (cpos in cuts) { res += t.substring(st, cpos.coerceIn(st, t.length)).trim(); st = cpos.coerceIn(st, t.length) }
+        res += t.substring(st).trim()
+        // never an empty line: borrow a word from a neighbour
+        for (k in res.indices) if (res[k].isEmpty()) res[k] = "…"
+        return res
     }
 
     /** Subtitle files + the video with subtitles (as chosen in the style). */
@@ -429,6 +487,27 @@ object Transcriber {
     private fun markChecked(x: Double, y: Double) { checkedGaps += x to y }
     private fun fmt(t: Double) = "%d:%02d".format((t / 60).toInt(), (t % 60).toInt())
 
+    /**
+     * Whisper's times are loose: the last word often "lasts" over the silence or the action after it.
+     * Each line is cut to the part where there is voice, and is not kept longer than needed to read it.
+     */
+    private fun tighten(cues: MutableList<Cue>, an: AudioAnalysis, thr: Float) {
+        val out = mutableListOf<Cue>()
+        for (c in cues) {
+            val s0 = (c.start / an.win).toInt().coerceIn(0, an.windows - 1); val s1 = (c.end / an.win).toInt().coerceIn(s0, an.windows - 1)
+            var first = -1; var last = -1; var voiced = 0
+            for (w in s0..s1) if (an.energy[w] > thr) { if (first < 0) first = w; last = w; voiced++ }
+            if (voiced * an.win < 0.25) continue                           // no voice at all under this line
+            val start = maxOf(c.start, first * an.win - 0.1)
+            var end = minOf(c.end, (last + 1) * an.win + 0.35)
+            val chars = c.text.replace("\n", " ").length
+            end = minOf(end, start + 2.0 + chars * 0.09)                  // not longer than needed to read it
+            out += c.copy(start = start, end = maxOf(end, start + 0.8))
+        }
+        for (i in 0 until out.size - 1) if (out[i].end > out[i + 1].start) out[i].end = maxOf(out[i].start + 0.3, out[i + 1].start - 0.04)
+        cues.clear(); cues.addAll(out)
+    }
+
     /** Sorted, no overlaps, no lines repeated again and again (Whisper "loops"). */
     private fun fixCues(cues: MutableList<Cue>) {
         cues.sortBy { it.start }
@@ -437,9 +516,33 @@ object Transcriber {
         for (k in 0 until cues.size - 1) if (cues[k].end > cues[k + 1].start) cues[k].end = maxOf(cues[k].start + 0.2, cues[k + 1].start)
     }
 
-    private fun buildCues(segs: List<JSONObject>, words: List<JSONObject>): MutableList<Cue> {
+    /** Text Whisper often "hears" in music, noise or silence. */
+    private val HALLUCINATIONS = listOf(
+        "thanks for watching", "thank you for watching", "subtitles by", "subtitled by", "amara.org", "please subscribe", "subscribe to", "like and subscribe",
+        "transcribed by", "transcript by", "www.", "http", "copyright", "©", "faleminderit që na ndoqët", "faleminderit që shikuat", "faleminderit për vëmendjen",
+        "titrat nga", "titra nga", "abonohu", "përkthyer nga", "sottotitoli", "untertitel", "sous-titres",
+    )
+
+    private fun isHallucination(t: String): Boolean {
+        val l = t.lowercase().trim()
+        if (l.isEmpty()) return true
+        if (Regex("^[\\[(♪*#\\s].*[\\])♪*#\\s]$").matches(l) && l.length < 40) return true          // [Music] (laughs) ♪ ♪
+        if (l.all { !it.isLetterOrDigit() }) return true
+        return HALLUCINATIONS.any { l.contains(it) }
+    }
+
+    /** Keep a Whisper segment only when it is real speech. */
+    private fun goodSegment(s: JSONObject, strict: Boolean): Boolean {
+        val ns = s.optDouble("no_speech_prob", 0.0); val lp = s.optDouble("avg_logprob", 0.0); val cr = s.optDouble("compression_ratio", 1.0)
+        if (isHallucination(s.optString("text"))) return false
+        if (cr > 2.4) return false                       // the same words again and again
+        if (strict) return ns < 0.4 && lp > -0.6
+        return !(ns > 0.6 && lp < -0.9) && lp > -1.3
+    }
+
+    private fun buildCues(segs: List<JSONObject>, words: List<JSONObject>, strict: Boolean = false): MutableList<Cue> {
         val maxChars = 84
-        val bad = segs.filter { it.optDouble("no_speech_prob", 0.0) > 0.85 && it.optDouble("avg_logprob", 0.0) < -1.0 }.map { it.getDouble("start") to it.getDouble("end") }
+        val bad = segs.filter { !goodSegment(it, strict) }.map { it.getDouble("start") to it.getDouble("end") }
         fun inBad(t: Double) = bad.any { t >= it.first && t <= it.second }
         val cues = mutableListOf<Cue>()
         if (words.isNotEmpty()) {
@@ -452,14 +555,14 @@ object Transcriber {
                 if (c == null) { cur = Cue(s, e, tx); continue }
                 val cand = c.text + " " + tx
                 val endsSentence = Regex("[.?!…]$").containsMatchIn(c.text)
-                if (cand.length > maxChars || s - c.end > 1.0 || e - c.start > 7 || (endsSentence && c.text.length > maxChars * 0.35)) { cues += c; cur = Cue(s, e, tx) }
+                if (cand.length > maxChars || s - c.end > 0.7 || e - c.start > 6 || (endsSentence && c.text.length > maxChars * 0.35)) { cues += c; cur = Cue(s, e, tx) }
                 else { c.text = cand; c.end = e }
             }
             cur?.let { cues += it }
         } else {
             for (s in segs) {
                 val t = s.optString("text").trim()
-                if (t.isEmpty() || (s.optDouble("no_speech_prob", 0.0) > 0.85 && s.optDouble("avg_logprob", 0.0) < -1.0)) continue
+                if (t.isEmpty() || !goodSegment(s, strict)) continue
                 cues += Cue(s.getDouble("start"), s.getDouble("end"), t)
             }
         }

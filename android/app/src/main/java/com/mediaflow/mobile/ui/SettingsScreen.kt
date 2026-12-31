@@ -55,12 +55,13 @@ fun SettingsScreen() {
         }
         MfCard {
             Text("Transcription & translation", fontWeight = FontWeight.Bold)
-            Text("Speech to text uses Groq (free key). Translation uses Google Translate automatically – no key needed.", color = Muted, fontSize = 13.sp)
+            Text("Speech to text uses Groq (free key). Translation: Google Translate (no key) or AI on Groq (same key).", color = Muted, fontSize = 13.sp)
             Spacer(Modifier.height(8.dp))
             GroqKeyBox { }
             var model by remember { mutableStateOf(com.mediaflow.mobile.AiPrefs.model(ctx)) }
             FieldLabel("Whisper model")
             Chips(listOf("whisper-large-v3" to "Best quality", "whisper-large-v3-turbo" to "Faster"), model) { model = it; com.mediaflow.mobile.AiPrefs.setModel(ctx, it) }
+            TranslatorChoice()
         }
         MfCard {
             val pp = ctx.getSharedPreferences("player", android.content.Context.MODE_PRIVATE)

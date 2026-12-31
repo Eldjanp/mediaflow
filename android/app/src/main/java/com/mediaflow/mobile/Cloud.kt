@@ -151,6 +151,87 @@ object Cloud {
         return out
     }
 
+    // ----------------------------------------------------------- AI translation (Groq chat, same key)
+    @Volatile private var chatModel: String? = null
+
+    private fun pickModel(key: String): String {
+        chatModel?.let { return it }
+        val c = URL("https://api.groq.com/openai/v1/models").openConnection() as HttpURLConnection
+        c.connectTimeout = 15000; c.readTimeout = 20000; c.setRequestProperty("Authorization", "Bearer $key")
+        val r = read(c)
+        val ids = try { JSONObject(r.body).getJSONArray("data").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } } } catch (_: Exception) { emptyList() }
+        val pref = listOf("moonshotai/kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "meta-llama/llama-4-maverick-17b-128e-instruct", "openai/gpt-oss-20b")
+        val m = pref.firstOrNull { it in ids } ?: ids.firstOrNull { id -> listOf("whisper", "guard", "tts", "orpheus", "prompt", "compound").none { id.contains(it) } } ?: "llama-3.3-70b-versatile"
+        chatModel = m
+        return m
+    }
+
+    private fun chat(key: String, model: String, system: String, user: String, canceled: () -> Boolean): String {
+        val body = JSONObject().put("model", model).put("temperature", 0.2)
+            .put("response_format", JSONObject().put("type", "json_object"))
+            .put("messages", JSONArray().put(JSONObject().put("role", "system").put("content", system)).put(JSONObject().put("role", "user").put("content", user)))
+        if (model.contains("gpt-oss")) body.put("reasoning_effort", "low")
+        for (attempt in 0 until 10) {
+            if (canceled()) throw CanceledError()
+            val r = try {
+                val c = URL("https://api.groq.com/openai/v1/chat/completions").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 30000; c.readTimeout = 180000
+                c.setRequestProperty("Authorization", "Bearer $key"); c.setRequestProperty("Content-Type", "application/json")
+                c.outputStream.use { it.write(body.toString().toByteArray()) }
+                read(c)
+            } catch (e: java.io.IOException) { if (attempt >= 4) throw Exception("No internet connection to Groq"); sleep(4.0 * (attempt + 1), canceled); continue }
+            if (r.code in 200..299) return JSONObject(r.body).getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content")
+            if (r.code == 401) throw Exception("Groq: the API key is not valid")
+            if (r.code == 429 || r.code >= 500) { sleep(minOf(90.0, maxOf(r.retryAfter, 4.0 * (1 shl minOf(attempt, 4)))), canceled); continue }
+            if (r.code == 400 && body.has("response_format")) { body.remove("response_format"); continue }
+            throw Exception("Groq error ${r.code}: ${errMsg(r.body)}")
+        }
+        throw Exception("Groq did not answer, try again later")
+    }
+
+    private fun langName(c: String) = LANGS.firstOrNull { it.first == c }?.second ?: if (c == "auto") "the original language" else c
+
+    /**
+     * Translates subtitle lines with an AI model on Groq: it sees the conversation around each line,
+     * so the translation is natural. Lines it misses go to Google Translate.
+     */
+    fun translateAi(ctx: Context, lines: List<String>, sl: String, tl: String, progress: (Float) -> Unit, canceled: () -> Boolean): List<String> {
+        val key = AiPrefs.groqKey(ctx)
+        if (key.isEmpty()) throw Exception("Add your Groq API key in Settings first.")
+        val model = pickModel(key)
+        val sys = "You are a professional film and TV subtitle translator. Translate subtitles from ${langName(sl)} into ${langName(tl)}. " +
+            "The lines are consecutive parts of one conversation: a sentence may continue on the next line, so read the context and translate the meaning, " +
+            "natural and spoken, like a native ${langName(tl)} subtitler would. Keep each line's content in that same line (do not move words between lines), " +
+            "keep names, keep it short enough to read. Do not add notes. Answer only with a JSON object that has exactly the same keys as the input, " +
+            "each value the translated line."
+        val out = MutableList(lines.size) { "" }
+        val step = 30
+        var i = 0
+        while (i < lines.size) {
+            val j = minOf(lines.size, i + step)
+            val ctxLines = (maxOf(0, i - 4) until i).joinToString("\n") { k -> lines[k] + "  =>  " + out[k] }
+            val input = JSONObject(); for (k in i until j) input.put((k - i + 1).toString(), lines[k])
+            val user = (if (ctxLines.isNotEmpty()) "Previous lines (already translated, for context only):\n$ctxLines\n\n" else "") + "Translate:\n$input"
+            try {
+                val txt = chat(key, model, sys, user, canceled).trim().removePrefix("```json").removePrefix("```").removeSuffix("```").trim()
+                val o = JSONObject(txt.substring(txt.indexOf('{').coerceAtLeast(0), txt.lastIndexOf('}') + 1))
+                for (k in i until j) out[k] = o.optString((k - i + 1).toString(), "").trim()
+            } catch (e: CanceledError) { throw e } catch (e: Exception) {
+                if (e.message?.contains("not valid") == true) throw e
+            }
+            i = j
+            progress(0.9f * i / lines.size)
+        }
+        // what the AI did not give back: Google Translate
+        val miss = lines.indices.filter { out[it].isBlank() }
+        if (miss.isNotEmpty()) {
+            val g = translate(miss.map { lines[it] }, sl, tl, {}, canceled)
+            miss.forEachIndexed { n, k -> out[k] = g[n] }
+        }
+        progress(1f)
+        return out
+    }
+
     private fun sleep(sec: Double, canceled: () -> Boolean) {
         var left = (sec * 1000).toLong()
         while (left > 0) { if (canceled()) throw CanceledError(); Thread.sleep(minOf(left, 300)); left -= 300 }

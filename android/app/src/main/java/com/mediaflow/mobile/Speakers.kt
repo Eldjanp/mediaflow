@@ -48,7 +48,7 @@ class AudioAnalysis(val win: Double, val energy: FloatArray, val count: IntArray
         private const val HOP = 320
 
         fun run(pcm: File, progress: (Float) -> Unit, canceled: () -> Boolean): AudioAnalysis {
-            val win = 0.5
+            val win = 0.1
             val perWin = (win * SR / HOP).toInt() // frames per window (25)
             val totalFrames = (pcm.length() / 2 / HOP).toInt()
             val nw = totalFrames / perWin + 1

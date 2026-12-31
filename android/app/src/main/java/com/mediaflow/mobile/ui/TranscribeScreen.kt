@@ -68,6 +68,7 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
                 Chips(listOf("auto" to "🔎 Find it") + LANG_CHIPS, lang) { lang = it }
                 FieldLabel("Translate the subtitles to (Google Translate)")
                 Chips(listOf("" to "No translation") + LANG_CHIPS, target) { target = it }
+                if (target.isNotEmpty()) TranslatorChoice()
                 FieldLabel("Speakers (who talks)")
                 Chips(listOf("off" to "Off", "auto" to "Find them", "2" to "2", "3" to "3", "4" to "4", "5" to "5", "6" to "6"), speakers) { speakers = it }
                 FieldLabel("Result")
@@ -112,6 +113,15 @@ fun GroqKeyBox(onSaved: (String) -> Unit) {
             msg?.let { Text(it, color = if (it.startsWith("Saved")) Good else Muted, fontSize = 12.sp) }
         }
     }
+}
+
+@Composable
+fun TranslatorChoice() {
+    val ctx = LocalContext.current
+    var eng by remember { mutableStateOf(AiPrefs.get(ctx, "trEngine", "google")) }
+    FieldLabel("Translate with")
+    Chips(listOf("google" to "Google Translate", "ai" to "AI on Groq (more natural)"), eng) { eng = it; AiPrefs.set(ctx, "trEngine", it) }
+    Text(if (eng == "ai") "Uses the same Groq key. Understands the whole conversation, so the translation reads naturally." else "Whole sentences are translated together, then shared out over the lines.", color = Muted, fontSize = 12.sp)
 }
 
 @Composable
@@ -223,6 +233,7 @@ private fun Editor(p: TProject, close: () -> Unit) {
                     }
                     FieldLabel("Translation")
                     Chips(listOf("" to "None") + LANG_CHIPS, newTarget) { newTarget = it }
+                    if (newTarget.isNotEmpty()) TranslatorChoice()
                     if (newTarget.isNotEmpty() || newTarget != p.target) TextButton(onClick = { save(); Transcriber.retranslate(ctx, p, newTarget); close() }) { Text("Translate again and make the video") }
                     TextButton(onClick = { showStyle = !showStyle }) { Text(if (showStyle) "Hide the look and result ▲" else "The look and the result ▼") }
                     if (showStyle) {
