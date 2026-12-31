@@ -46,7 +46,11 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
     var lang by rememberSaveable { mutableStateOf(AiPrefs.get(ctx, "lang", "auto")) }
     var target by rememberSaveable { mutableStateOf(AiPrefs.get(ctx, "target", "sq")) }
     var speakers by rememberSaveable { mutableStateOf(AiPrefs.get(ctx, "speakers", "auto")) }
-    var style by remember { mutableStateOf(SubStyle.from(runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")) }.getOrNull())) }
+    var style by remember {
+        // from this version on the default is "play in MediaFlow" (no slow burning)
+        if (AiPrefs.get(ctx, "styleV", "") != "2") { AiPrefs.set(ctx, "styleV", "2"); AiPrefs.set(ctx, "style", runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")).put("output", "srt").toString() }.getOrDefault("{}")) }
+        mutableStateOf(SubStyle.from(runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")) }.getOrNull()))
+    }
     var key by remember { mutableStateOf(AiPrefs.groqKey(ctx)) }
     var advanced by remember { mutableStateOf(false) }
 
@@ -72,7 +76,12 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
                 FieldLabel("Speakers (who talks)")
                 Chips(listOf("off" to "Off", "auto" to "Find them", "2" to "2", "3" to "3", "4" to "4", "5" to "5", "6" to "6"), speakers) { speakers = it }
                 FieldLabel("Result")
-                Chips(listOf("burn" to "Subtitles burned into the video", "soft" to "Subtitle track (fast, can be turned off)", "srt" to "Only subtitle files"), style.output) { style = style.copy(output = it) }
+                Chips(listOf("srt" to "⚡ Play in MediaFlow with subtitles (fastest)", "soft" to "Subtitle track in a video copy", "burn" to "Burned into the video (slow)"), style.output) { style = style.copy(output = it) }
+                Text(when (style.output) {
+                    "srt" -> "The video is not changed. Press “Play with subtitles”: the subtitles follow the video when you skip. SRT files are saved too."
+                    "soft" -> "A copy of the video with a subtitle track (fast, no re-encoding). Works in most players."
+                    else -> "The words are drawn into the picture. Slow on phones: the whole video is encoded again."
+                }, color = Muted, fontSize = 12.sp)
                 TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide the look of the subtitles ▲" else "The look of the subtitles ▼") }
                 if (advanced) StylePanel(style, target.isNotEmpty(), speakers != "off") { style = it }
                 Spacer(Modifier.height(10.dp))
@@ -183,13 +192,14 @@ private fun ProjectCard(p: TProject, onEdit: () -> Unit) {
         if (job?.state == Job.State.DONE) Text(job.status, color = Good, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
         if (job?.state != Job.State.RUNNING) {
             Spacer(Modifier.height(10.dp))
+            if (p.ready && p.source != null) {
+                GradientButton("Play with subtitles", R.drawable.ic_play, modifier = Modifier.fillMaxWidth()) { p.playItem()?.let { PlayerHolder.open(ctx, listOf(it)) } }
+                Spacer(Modifier.height(8.dp))
+            }
             Row(Modifier.horizontalScrollSafe(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (p.ready && p.source != null) SmallAction("Play with subtitles", R.drawable.ic_play) {
-                    PlayerHolder.open(ctx, listOf(PItem(Uri.fromFile(p.source), p.title, p.playerSrt())))
-                }
                 p.videoUri?.let { v -> SmallAction("Video", R.drawable.ic_video) { PlayerHolder.open(ctx, listOf(PItem(Uri.parse(v), p.title + " (subtitles)"))) } }
                 if (p.ready) SmallAction("Edit text", R.drawable.ic_edit) { onEdit() }
-                if (p.ready) SmallAction("Make video again", R.drawable.ic_convert) { Transcriber.rerender(ctx, p) }
+                if (p.ready && p.style.output != "srt") SmallAction("Make video again", R.drawable.ic_convert) { Transcriber.rerender(ctx, p) }
                 if (p.source != null) SmallAction("Transcribe again", R.drawable.ic_mic) { Transcriber.redo(ctx, p, Transcriber.Options(p.lang, p.target, p.speakersMode, p.style)) }
                 if (!p.ready && job?.state == Job.State.FAILED && p.source != null) SmallAction("Folder", R.drawable.ic_folder) { Storage.openFolder(ctx) }
                 if (p.videoUri != null || p.ready) SmallAction("Files", R.drawable.ic_folder) { Storage.openFolder(ctx) }
@@ -217,7 +227,7 @@ private fun Editor(p: TProject, close: () -> Unit) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = { save(); close() }) { Icon(painterResource(R.drawable.ic_back), "Back") }
             Text(p.title, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            TextButton(onClick = { save(); PlayerHolder.open(ctx, listOf(PItem(Uri.fromFile(p.source ?: return@TextButton), p.title, p.playerSrt()))) }) { Text("▶ Play") }
+            TextButton(onClick = { save(); p.playItem()?.let { PlayerHolder.open(ctx, listOf(it)) } }) { Text("▶ Play") }
         }
         LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(14.dp, 4.dp, 14.dp, 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
@@ -238,11 +248,11 @@ private fun Editor(p: TProject, close: () -> Unit) {
                     TextButton(onClick = { showStyle = !showStyle }) { Text(if (showStyle) "Hide the look and result ▲" else "The look and the result ▼") }
                     if (showStyle) {
                         FieldLabel("Result")
-                        Chips(listOf("burn" to "Burned into the video", "soft" to "Subtitle track", "srt" to "Only files"), style.output) { style = style.copy(output = it) }
+                        Chips(listOf("srt" to "⚡ Play in MediaFlow (fastest)", "soft" to "Subtitle track", "burn" to "Burned into the video (slow)"), style.output) { style = style.copy(output = it) }
                         StylePanel(style, p.hasTranslation(), p.names.size > 1) { style = it }
                     }
                     Spacer(Modifier.height(8.dp))
-                    GradientButton("Save and make the video again", R.drawable.ic_convert, modifier = Modifier.fillMaxWidth()) { save(); Transcriber.rerender(ctx, p); close() }
+                    GradientButton(if (style.output == "srt") "Save (subtitle files too)" else "Save and make the video again", R.drawable.ic_convert, modifier = Modifier.fillMaxWidth()) { save(); Transcriber.rerender(ctx, p); close() }
                     OutlinedTextField(filter, { filter = it }, singleLine = true, placeholder = { Text("Find a word…") }, modifier = Modifier.fillMaxWidth().padding(top = 10.dp))
                 }
             }
@@ -252,7 +262,7 @@ private fun Editor(p: TProject, close: () -> Unit) {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Bg2).padding(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("${fmtTime((c.start * 1000).toLong())} → ${fmtTime((c.end * 1000).toLong())}", color = Muted, fontSize = 11.sp,
-                            modifier = Modifier.clickable { PlayerHolder.open(ctx, listOf(PItem(Uri.fromFile(p.source ?: return@clickable), p.title, p.playerSrt()))); PlayerHolder.player(ctx).seekTo((c.start * 1000).toLong()) })
+                            modifier = Modifier.clickable { save(); p.playItem()?.let { PlayerHolder.open(ctx, listOf(it)); PlayerHolder.player(ctx).seekTo((c.start * 1000).toLong()) } })
                         Spacer(Modifier.weight(1f))
                         if (p.names.isNotEmpty()) {
                             val sp = c.speaker.coerceAtLeast(0)

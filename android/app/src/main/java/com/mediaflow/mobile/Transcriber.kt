@@ -18,6 +18,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -35,12 +39,12 @@ data class SubStyle(
     val pos: String = "bottom",          // bottom | top
     val names: Boolean = false,          // write the speaker name before the line
     val colors: Boolean = true,          // a different colour per speaker
-    val output: String = "burn",         // burn | soft | srt
+    val output: String = "srt",          // burn | soft | srt (srt = play in MediaFlow with subtitles, the video is not changed)
     val res: String = "orig",            // orig | 720 | 1080
 ) {
     fun toJson() = JSONObject().put("show", show).put("size", size).put("color", color).put("bg", bg).put("pos", pos).put("names", names).put("colors", colors).put("output", output).put("res", res)
     companion object {
-        fun from(o: JSONObject?) = if (o == null) SubStyle() else SubStyle(o.optString("show", "translation"), o.optString("size", "m"), o.optString("color", "white"), o.optString("bg", "outline"), o.optString("pos", "bottom"), o.optBoolean("names", false), o.optBoolean("colors", true), o.optString("output", "burn"), o.optString("res", "orig"))
+        fun from(o: JSONObject?) = if (o == null) SubStyle() else SubStyle(o.optString("show", "translation"), o.optString("size", "m"), o.optString("color", "white"), o.optString("bg", "outline"), o.optString("pos", "bottom"), o.optBoolean("names", false), o.optBoolean("colors", true), o.optString("output", "srt"), o.optString("res", "orig"))
     }
 }
 
@@ -74,6 +78,20 @@ class TProject(val id: String, val dir: File) {
     /** Subtitle file for the player (the way the style shows them). */
     fun playerSrt(): File = File(dir, "player.srt").apply { writeText(Subs.toSrt(cues, showMode(), names, style.names)) }
 
+    /** The subtitles for the player, with the other choices (original / translation / both) to switch in the player. */
+    fun playItem(): PItem? {
+        val src = source ?: return null
+        val alts = mutableListOf<Pair<String, File>>()
+        if (hasTranslation()) {
+            val tn = Cloud.LANGS.firstOrNull { it.first == target }?.second ?: target
+            val on = Cloud.LANGS.firstOrNull { it.first == detected }?.second ?: "Original"
+            alts += tn to File(dir, "player_tr.srt").apply { writeText(Subs.toSrt(cues, "translation", names, style.names)) }
+            alts += on to File(dir, "player_orig.srt").apply { writeText(Subs.toSrt(cues, "original", names, style.names)) }
+            alts += "$tn + $on" to File(dir, "player_both.srt").apply { writeText(Subs.toSrt(cues, "both", names, style.names)) }
+        }
+        return PItem(android.net.Uri.fromFile(src), title, playerSrt(), false, alts)
+    }
+
     companion object {
         fun load(dir: File): TProject? = try {
             val o = JSONObject(File(dir, "project.json").readText())
@@ -93,7 +111,7 @@ object Transcriber {
     val projects = mutableStateListOf<TProject>()
     /** project id → its running job */
     val running = mutableStateOf(mapOf<String, Job>())
-    private val procs = HashMap<String, Process>()
+    private val procs = java.util.concurrent.ConcurrentHashMap<String, MutableSet<Process>>()
     private val canceled = HashSet<String>()
 
     fun root(ctx: Context) = File(ctx.filesDir, "transcripts").apply { mkdirs() }
@@ -108,7 +126,7 @@ object Transcriber {
 
     fun cancel(p: TProject) {
         synchronized(canceled) { canceled += p.id }
-        procs[p.id]?.destroy()
+        procs[p.id]?.forEach { it.destroy() }
         running.value[p.id]?.let { it.state = Job.State.CANCELED; it.status = "Canceled" }
     }
 
@@ -157,7 +175,7 @@ object Transcriber {
                     while (!MediaFlowApp.engineReady.value && MediaFlowApp.engineError.value == null && waited < 600) { job.status = "Preparing…"; kotlinx.coroutines.delay(500); waited++ }
                     block(job)
                     job.progress = 1f; job.state = Job.State.DONE
-                    if (job.status.isBlank() || !job.status.startsWith("Saved")) job.status = "Done"
+                    if (job.status.isBlank() || !(job.status.startsWith("Saved") || job.status.startsWith("Ready"))) job.status = "Done"
                     WorkService.done(app, "Subtitles ready", p.title)
                 } catch (e: Throwable) {
                     if (e is CanceledError || isCanceled(p.id)) { job.state = Job.State.CANCELED; job.status = "Canceled" }
@@ -178,8 +196,9 @@ object Transcriber {
 
     private fun ff(app: Context, p: TProject, args: List<String>, dur: Double, prog: (Float) -> Unit): Ffmpeg.Result {
         if (isCanceled(p.id)) throw CanceledError()
-        val r = Ffmpeg.run(app, args, dur, prog, onProcess = { procs[p.id] = it })
-        procs.remove(p.id)
+        var proc: Process? = null
+        val r = Ffmpeg.run(app, args, dur, prog, onProcess = { proc = it; procs.getOrPut(p.id) { java.util.Collections.synchronizedSet(mutableSetOf()) }.add(it) })
+        proc?.let { procs[p.id]?.remove(it) }
         if (isCanceled(p.id)) throw CanceledError()
         return r
     }
@@ -218,39 +237,57 @@ object Transcriber {
             var n = 0; for (w in s0..s1) if (an.energy[w] > thr) n++
             return n * an.win
         }
-        var idx = 0
-        fun whisper(x: Double, y: Double, prompt: String?, strict: Boolean = false): MutableList<Cue> {
-            val piece = File(p.dir, "piece${idx++}." + if (useMp3) "mp3" else "m4a")
-            if (!File(p.dir, "cache/${lang}_${f3(x)}_${f3(y)}.json").exists()) run {
-            val rr = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(x), "-t", f3(y - x), "-i", pcm.path) +
-                (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
-            if (rr.code != 0) throw Exception("Could not prepare the audio")
+        val idx = java.util.concurrent.atomic.AtomicInteger(0)
+        fun whisper(x: Double, y: Double, prompt: String?, strict: Boolean = false, onStatus: (String) -> Unit = { st -> job.status = st; Jobs.refreshNotification(app) }): MutableList<Cue> {
+            val l = lang
+            val cache = File(p.dir, "cache/${l}_${f3(x)}_${f3(y)}.json")
+            val res = if (cache.exists()) JSONObject(cache.readText()) else {
+                val piece = File(p.dir, "piece${idx.getAndIncrement()}." + if (useMp3) "mp3" else "m4a")
+                val rr = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(x), "-t", f3(y - x), "-i", pcm.path) +
+                    (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
+                if (rr.code != 0) throw Exception("Could not prepare the audio")
+                // finished parts are kept, so "Transcribe again" after a stop does not send them again
+                Cloud.transcribe(app, piece, l, prompt, onStatus) { isCanceled(p.id) }.also { piece.delete(); cache.parentFile?.mkdirs(); cache.writeText(it.toString()) }
             }
-            // finished parts are kept, so "Transcribe again" after a stop does not send them again
-            val cache = File(p.dir, "cache/${lang}_${f3(x)}_${f3(y)}.json")
-            val res = if (cache.exists()) JSONObject(cache.readText()) else
-                Cloud.transcribe(app, piece, lang, prompt, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }.also { cache.parentFile?.mkdirs(); cache.writeText(it.toString()) }
-            piece.delete()
             val dl = LANG_CODES[res.optString("language").lowercase()] ?: res.optString("language").take(2)
-            if (p.detected.isEmpty() && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl }
+            synchronized(this@Transcriber) { if (p.detected.isEmpty() && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl } }
             val sg = mutableListOf<JSONObject>(); val wd = mutableListOf<JSONObject>()
             res.optJSONArray("segments")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); sg += o } }
             res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); wd += o } }
             return buildCues(sg, wd, strict)
         }
+        // 4a. the parts go to Groq 3 at a time (much faster); the first one alone when the language must be found
+        val results = arrayOfNulls<MutableList<Cue>>(pieces.size)
+        val done = java.util.concurrent.atomic.AtomicInteger(0)
+        fun progressText() = if (pieces.size > 1) "Transcribing with Groq: ${done.get()}/${pieces.size} parts done…" else "Transcribing (Groq)…"
+        step(app, job, progressText(), 0.18f)
+        var startAt = 0
+        if (lang == "auto") { results[0] = whisper(pieces[0].first, pieces[0].second, null); done.incrementAndGet(); startAt = 1 }
+        coroutineScope {
+            val gate = kotlinx.coroutines.sync.Semaphore(3)
+            (startAt until pieces.size).map { i ->
+                async(Dispatchers.IO) {
+                    gate.withPermit {
+                        val (a, b) = pieces[i]
+                        results[i] = whisper(a, b, null)
+                        val n = done.incrementAndGet()
+                        job.progress = 0.18f + 0.55f * n / pieces.size
+                        job.status = progressText(); Jobs.refreshNotification(app)
+                    }
+                }
+            }.awaitAll()
+        }
+        // 4b. places where someone talks but no text came back: transcribe them again (only very sure text is kept)
         pieces.forEachIndexed { i, (a, b) ->
-            val base = 0.18f + 0.62f * i / pieces.size
-            step(app, job, if (pieces.size > 1) "Transcribing part ${i + 1}/${pieces.size} (Groq)…" else "Transcribing (Groq)…", base)
-            val pc = whisper(a, b, cues.takeLast(3).joinToString(" ") { it.text.replace('\n', ' ') }.takeLast(200).ifEmpty { null })
-            // 4b. find places where someone talks but no text came back, and transcribe them again
+            val pc = results[i] ?: mutableListOf()
             var tries = 0
-            while (tries < 12) {
+            while (tries < 6) {
                 val edges = listOf(a) + pc.sortedBy { it.start }.flatMap { listOf(it.start, it.end) } + listOf(b)
                 val gap = edges.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
-                    .firstOrNull { (x, y) -> y - x >= 6.0 && speechIn(x, y) >= 3.0 && pc.none { c -> c.start >= x - 0.01 && c.end <= y + 0.01 && c.start > x } && !checked(x, y) } ?: break
+                    .firstOrNull { (x, y) -> y - x >= 6.0 && speechIn(x, y) >= 3.0 && !checked(x, y) } ?: break
                 tries++
                 markChecked(gap.first, gap.second)
-                job.status = "Part ${i + 1}/${pieces.size}: checking missed speech at ${fmt(gap.first)}…"; Jobs.refreshNotification(app)
+                step(app, job, "Checking missed speech at ${fmt(gap.first)}…", 0.73f + 0.07f * i / pieces.size)
                 val gx = (gap.first - 0.4).coerceAtLeast(0.0); val gy = (gap.second + 0.4).coerceAtMost(an.duration)
                 val more = whisper(gx, gy, pc.lastOrNull { it.end <= gap.first + 0.5 }?.text?.replace('\n', ' ')?.takeLast(200), strict = true)
                 pc += more.filter { c -> c.start >= gap.first - 0.5 && c.end <= gap.second + 0.5 && pc.none { o -> o.start < c.end && c.start < o.end } }
@@ -358,7 +395,7 @@ object Transcriber {
         outs += File(p.dir, "sub_$base.txt").apply { writeText(Subs.toTxt(p.cues, if (mode == "original") "original" else "translation", p.names, p.names.size > 1)) }
         for (f in outs) Storage.publish(app, f, f.name.removePrefix("sub_"))
         val src = p.source ?: throw Exception("The original video was removed")
-        if (st.output == "srt") { job.status = "Saved ${outs.size} subtitle files in Download/MediaFlow"; return }
+        if (st.output == "srt") { job.status = "Ready – press “Play with subtitles” (SRT files saved in Download/MediaFlow)"; return }
         val isVideo = hasVideo(app, src)
         if (!isVideo) { job.status = "Saved the subtitles (the file has no picture)"; return }
         val out: File

@@ -126,7 +126,7 @@ fun PlayerFull(inPip: Boolean, onTranscribe: (android.net.Uri) -> Unit) {
         while (true) {
             pos = p.currentPosition; dur = p.duration.coerceAtLeast(0); buffered = p.bufferedPosition
             if (controls && p.isPlaying && sheet == null && System.currentTimeMillis() - lastTouch > 3500) controls = false
-            delay(200)
+            delay(100)
         }
     }
     BackHandler(enabled = !inPip) { if (sheet != null) sheet = null else if (locked) { locked = false; touch() } else close() }
@@ -143,20 +143,7 @@ fun PlayerFull(inPip: Boolean, onTranscribe: (android.net.Uri) -> Unit) {
             update = { v -> v.resizeMode = RESIZE[resize].first; v.subtitleView?.setFractionalTextSize(0.0533f * PlayerHolder.subSize) },
             modifier = Modifier.fillMaxSize(),
         )
-        // our subtitles (loaded file / transcription)
-        if (PlayerHolder.subCues.isNotEmpty()) {
-            val c = PlayerHolder.cueAt(pos)
-            if (c != null) Box(Modifier.fillMaxSize().padding(bottom = (if (controls && !inPip) 90.dp else 24.dp) + (PlayerHolder.subPos * 200).dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.BottomCenter) {
-                val size = (if (inPip) 11f else 19f) * PlayerHolder.subSize
-                val style = TextStyle(color = Color(PlayerHolder.subColor), fontSize = size.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
-                    shadow = Shadow(Color.Black, Offset(0f, 2f), 6f))
-                Box(if (PlayerHolder.subBg) Modifier.background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier) {
-                    if (!PlayerHolder.subBg) Text(c.text, style = style.copy(color = Color.Black, drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = size * 0.35f)))
-                    Text(c.text, style = style)
-                }
-            }
-        }
-        if (inPip) return@Box
+        if (inPip) { PipSubs(pos); return@Box }
         // gestures: tap, double tap ±10 s, swipe = seek / brightness / volume
         Box(Modifier.fillMaxSize()
             .pointerInput(locked) {
@@ -286,6 +273,19 @@ fun PlayerFull(inPip: Boolean, onTranscribe: (android.net.Uri) -> Unit) {
                 }
             }
         }
+        // our subtitles (loaded file / transcription)
+        if (PlayerHolder.subCues.isNotEmpty() && sheet == null) {
+            val c = PlayerHolder.cueAt(seeking?.toLong() ?: pos)
+            if (c != null) Box(Modifier.fillMaxSize().padding(bottom = (if (controls && !inPip && !locked) 120.dp else 28.dp) + (PlayerHolder.subPos * 200).dp, start = 24.dp, end = 24.dp), contentAlignment = Alignment.BottomCenter) {
+                val size = (if (inPip) 11f else 19f) * PlayerHolder.subSize
+                val style = TextStyle(color = Color(PlayerHolder.subColor), fontSize = size.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    shadow = Shadow(Color.Black, Offset(0f, 2f), 6f))
+                Box(if (PlayerHolder.subBg) Modifier.background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 2.dp) else Modifier) {
+                    if (!PlayerHolder.subBg) Text(c.text, style = style.copy(color = Color.Black, drawStyle = androidx.compose.ui.graphics.drawscope.Stroke(width = size * 0.35f)))
+                    Text(c.text, style = style)
+                }
+            }
+        }
     }
 
     // ---------------- menus
@@ -310,6 +310,15 @@ fun PlayerFull(inPip: Boolean, onTranscribe: (android.net.Uri) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PipSubs(pos: Long) {
+    val c = PlayerHolder.cueAt(pos) ?: return
+    Box(Modifier.fillMaxSize().padding(bottom = 6.dp, start = 6.dp, end = 6.dp), contentAlignment = Alignment.BottomCenter) {
+        Text(c.text, color = Color(PlayerHolder.subColor), fontSize = (11f * PlayerHolder.subSize).sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+            style = TextStyle(shadow = Shadow(Color.Black, Offset(0f, 2f), 6f)), modifier = Modifier.background(Color(0x88000000), RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
     }
 }
 
@@ -353,6 +362,11 @@ private fun SubsMenu(p: Player, done: () -> Unit) {
                     .setOverrideForType(TrackSelectionOverride(tracks[gi].mediaTrackGroup, k)).build()
             }
         }
+    }
+    val alts = PlayerHolder.current?.alts ?: emptyList()
+    if (alts.isNotEmpty()) {
+        FieldLabel("Language of the subtitles")
+        Chips(alts.map { it.first to it.first }, PlayerHolder.subName ?: "") { n -> alts.firstOrNull { it.first == n }?.let { PlayerHolder.useSubs(it.second, it.first) } }
     }
     Spacer(Modifier.height(10.dp))
     OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Load a subtitle file (SRT, VTT, ASS)…") }

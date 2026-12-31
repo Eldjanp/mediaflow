@@ -28,7 +28,7 @@ import org.json.JSONObject
 import java.io.File
 
 /** Something to play. */
-data class PItem(val uri: Uri, val title: String, val subs: File? = null, val isAudio: Boolean = false)
+data class PItem(val uri: Uri, val title: String, val subs: File? = null, val isAudio: Boolean = false, val alts: List<Pair<String, File>> = emptyList())
 
 /** The one player of the app (keeps playing in the background, controls in the notification). */
 @OptIn(UnstableApi::class)
@@ -111,7 +111,9 @@ object PlayerHolder {
         current = it
         error = null
         subCues.clear(); subName = null; subDelay = 0.0
-        it.subs?.let { f -> loadSubs(f.readText(), f.name) }
+        val f = it.subs
+        if (f != null && f.exists()) loadSubs(f.readText(), it.alts.firstOrNull()?.first ?: f.name)
+        else exo?.let { e -> e.trackSelectionParameters = e.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build() }
     }
 
     fun open(ctx: Context, items: List<PItem>, index: Int = 0, full: Boolean = true) {
@@ -133,7 +135,7 @@ object PlayerHolder {
     fun stop() { savePos(); exo?.stop(); exo?.clearMediaItems(); current = null; queue.clear(); fullscreen = false; isPlaying = false; subCues.clear() }
 
     fun loadSubs(text: String, name: String) {
-        val c = Subs.parse(text)
+        val c = Subs.parse(text).filter { it.end > it.start }.sortedBy { it.start }
         subCues.clear(); subCues.addAll(c); subName = name
         // our own subtitles replace the ones inside the file
         exo?.let { it.trackSelectionParameters = it.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true).build() }
@@ -142,14 +144,18 @@ object PlayerHolder {
     /** The external subtitle line at a time (ms). */
     fun cueAt(posMs: Long): Cue? {
         val t = posMs / 1000.0 - subDelay
-        // binary search
-        var lo = 0; var hi = subCues.size - 1
-        while (lo <= hi) {
-            val m = (lo + hi) / 2; val c = subCues[m]
-            if (t < c.start) hi = m - 1 else if (t > c.end) lo = m + 1 else return c
-        }
+        val list = subCues
+        if (list.isEmpty()) return null
+        // last line that starts before t, then look back a little (lines can overlap)
+        var lo = 0; var hi = list.size - 1; var k = -1
+        while (lo <= hi) { val m = (lo + hi) ushr 1; if (list[m].start <= t) { k = m; lo = m + 1 } else hi = m - 1 }
+        var i = k
+        while (i >= 0 && i >= k - 8) { val c = list[i]; if (t >= c.start && t <= c.end) return c; i-- }
         return null
     }
+
+    /** Switch to another subtitle file of the same video (original / translation / both). */
+    fun useSubs(f: File, name: String) { try { loadSubs(f.readText(), name) } catch (_: Exception) {} }
 
     // --- sound effects
     private fun attachEffects(id: Int) {
