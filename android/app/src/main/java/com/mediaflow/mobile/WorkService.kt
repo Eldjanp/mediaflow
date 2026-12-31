@@ -15,7 +15,15 @@ import androidx.core.app.NotificationManagerCompat
 class WorkService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var wake: android.os.PowerManager.WakeLock? = null
+
+    override fun onDestroy() { try { wake?.takeIf { it.isHeld }?.release() } catch (_: Exception) {}; wake = null; super.onDestroy() }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // keep the processor awake while work runs (waits and transfers must go on with the screen off)
+        if (wake == null) try {
+            wake = (getSystemService(POWER_SERVICE) as android.os.PowerManager).newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "MediaFlow:work").apply { setReferenceCounted(false); acquire(8 * 3600_000L) }
+        } catch (_: Exception) {}
         val n = build(this, intent?.getStringExtra("text") ?: "Working…", intent?.getIntExtra("progress", -1) ?: -1)
         if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) else startForeground(ID, n)
         return START_NOT_STICKY

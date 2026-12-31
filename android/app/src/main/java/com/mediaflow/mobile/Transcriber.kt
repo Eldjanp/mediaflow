@@ -221,10 +221,15 @@ object Transcriber {
         var idx = 0
         fun whisper(x: Double, y: Double, prompt: String?, strict: Boolean = false): MutableList<Cue> {
             val piece = File(p.dir, "piece${idx++}." + if (useMp3) "mp3" else "m4a")
+            if (!File(p.dir, "cache/${lang}_${f3(x)}_${f3(y)}.json").exists()) run {
             val rr = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(x), "-t", f3(y - x), "-i", pcm.path) +
                 (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
             if (rr.code != 0) throw Exception("Could not prepare the audio")
-            val res = Cloud.transcribe(app, piece, lang, prompt, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+            }
+            // finished parts are kept, so "Transcribe again" after a stop does not send them again
+            val cache = File(p.dir, "cache/${lang}_${f3(x)}_${f3(y)}.json")
+            val res = if (cache.exists()) JSONObject(cache.readText()) else
+                Cloud.transcribe(app, piece, lang, prompt, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }.also { cache.parentFile?.mkdirs(); cache.writeText(it.toString()) }
             piece.delete()
             val dl = LANG_CODES[res.optString("language").lowercase()] ?: res.optString("language").take(2)
             if (p.detected.isEmpty() && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl }
@@ -280,7 +285,7 @@ object Transcriber {
         val prog: (Float) -> Unit = { job.progress = 0.84f + it * 0.1f; Jobs.refreshNotification(app) }
         val tr: List<String> = if (ai) {
             job.status = "Translating to $tname (AI, Groq)…"
-            Cloud.translateAi(app, list.map { it.text.replace('\n', ' ') }, sl, p.target, prog) { isCanceled(p.id) }
+            Cloud.translateAi(app, list.map { it.text.replace('\n', ' ') }, sl, p.target, prog, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
         } else {
             job.status = "Translating to $tname (Google Translate)…"
             translateBySentence(list, sl, p.target, prog) { isCanceled(p.id) }
