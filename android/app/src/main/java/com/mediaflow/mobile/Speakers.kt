@@ -47,7 +47,7 @@ class AudioAnalysis(val win: Double, val energy: FloatArray, val count: IntArray
         private const val N = 512
         private const val HOP = 320
 
-        fun run(pcm: File, progress: (Float) -> Unit, canceled: () -> Boolean): AudioAnalysis {
+        fun run(pcm: File, voices: Boolean, progress: (Float) -> Unit, canceled: () -> Boolean): AudioAnalysis {
             val win = 0.1
             val perWin = (win * SR / HOP).toInt() // frames per window (25)
             val totalFrames = (pcm.length() / 2 / HOP).toInt()
@@ -87,7 +87,7 @@ class AudioAnalysis(val win: Double, val energy: FloatArray, val count: IntArray
                     val db = (10 * log10(en / N + 1e-10)).toFloat()
                     val w = min(frame / perWin, nw - 1)
                     energy[w] = if (frame % perWin == 0) db else max(energy[w], db) // loudest frame of the window
-                    if (db > -50) { // voiced enough for voice colour
+                    if (voices && db > -50) { // voiced enough for voice colour (only needed for speakers)
                         fft(re, im)
                         for (b in 0 until nb) { var s = 0.0; val f = fb[b]; for (k in lo[b]..hi[b]) s += f[k] * (re[k] * re[k] + im[k] * im[k]); melE[b] = ln(s + 1e-9) }
                         for (i in 0 until NC) { var s = 0.0; for (j in 0 until nb) s += dct[i][j] * melE[j]; c[i] = s.toFloat() }

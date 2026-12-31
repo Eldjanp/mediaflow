@@ -164,7 +164,7 @@ object Cloud {
                 for (i in 0 until parts.length()) sb.append(parts.optJSONArray(i)?.optString(0, "") ?: "")
                 return sb.split('\n').map { it.trim() } to a.optString(2, "")
             }
-            if (r.code == 429 || r.code >= 500) { sleep(5.0 * (1 shl attempt), canceled); continue }
+            if (r.code == 429 || r.code >= 500) { sleep(minOf(30.0, 3.0 * (1 shl attempt)), canceled); continue }
             throw Exception("Google Translate error ${r.code}")
         }
         throw Exception("Google Translate is limiting requests now. Try again in a few minutes.")
@@ -188,15 +188,13 @@ object Cloud {
             i = j
             progress(0.9f * i / lines.size)
         }
-        // lines still the same as the original (or empty): once more, alone, then with automatic language
-        val bad = lines.indices.filter { k -> val o = norm(lines[k]); o.length >= 4 && (out[k].isBlank() || norm(out[k]) == o) }
-        bad.take(400).forEachIndexed { n, k ->
-            val one = lines[k].replace('\n', ' ')
-            var t = googleBatch(listOf(one), sl, tl, canceled).first.joinToString(" ")
-            if ((t.isBlank() || norm(t) == norm(one)) && sl != "auto") t = googleBatch(listOf(one), "auto", tl, canceled).first.joinToString(" ")
-            if (t.isNotBlank()) out[k] = t
-            progress(0.9f + 0.1f * (n + 1) / bad.size.coerceAtLeast(1))
-        }
+        // lines that came back unchanged: names, "OK", numbers… are fine. Real sentences (3+ words) are tried once more, together.
+        val bad = lines.indices.filter { k -> val o = norm(lines[k]); (out[k].isBlank() && o.isNotEmpty()) || (o.length >= 10 && lines[k].trim().split(Regex("\\s+")).size >= 3 && norm(out[k]) == o) }.take(80)
+        if (bad.isNotEmpty()) try {
+            val again = googleBatch(bad.map { lines[it].replace('\n', ' ') }, "auto", tl, canceled).first
+            if (again.size == bad.size) bad.forEachIndexed { n, k -> if (again[n].isNotBlank()) out[k] = again[n] }
+        } catch (e: CanceledError) { throw e } catch (_: Exception) {}
+        progress(1f)
         for (k in out.indices) if (out[k].isBlank()) out[k] = lines[k]
         return out
     }
@@ -210,7 +208,7 @@ object Cloud {
         c.connectTimeout = 15000; c.readTimeout = 20000; c.setRequestProperty("Authorization", "Bearer $key")
         val r = read(c)
         val ids = try { JSONObject(r.body).getJSONArray("data").let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("id") } } } catch (_: Exception) { emptyList() }
-        val pref = listOf("moonshotai/kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct", "openai/gpt-oss-120b", "llama-3.3-70b-versatile", "meta-llama/llama-4-maverick-17b-128e-instruct", "openai/gpt-oss-20b")
+        val pref = listOf("openai/gpt-oss-120b", "llama-3.3-70b-versatile", "moonshotai/kimi-k2-instruct-0905", "moonshotai/kimi-k2-instruct", "meta-llama/llama-4-maverick-17b-128e-instruct", "openai/gpt-oss-20b")
         val m = pref.firstOrNull { it in ids } ?: ids.firstOrNull { id -> listOf("whisper", "guard", "tts", "orpheus", "prompt", "compound").none { id.contains(it) } } ?: "llama-3.3-70b-versatile"
         chatModel = m
         return m
@@ -262,7 +260,7 @@ object Cloud {
             "keep names, keep it short enough to read. Do not add notes. Answer only with a JSON object that has exactly the same keys as the input, " +
             "each value the translated line."
         val out = MutableList(lines.size) { "" }
-        val step = 30
+        val step = 40
         var i = 0
         while (i < lines.size) {
             val j = minOf(lines.size, i + step)

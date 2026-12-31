@@ -190,6 +190,7 @@ private fun ProjectCard(p: TProject, onEdit: () -> Unit) {
             }
         }
         if (job?.state == Job.State.DONE) Text(job.status, color = Good, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        if (p.timing.isNotEmpty() && job?.state != Job.State.RUNNING) Text("⏱ " + p.timing, color = Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
         if (job?.state != Job.State.RUNNING) {
             Spacer(Modifier.height(10.dp))
             if (p.ready && p.source != null) {

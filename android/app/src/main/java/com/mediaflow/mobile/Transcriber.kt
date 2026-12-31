@@ -63,6 +63,7 @@ class TProject(val id: String, val dir: File) {
     val names = mutableStateListOf<String>()
     var videoUri by mutableStateOf<String?>(null)   // last video with subtitles (in Download/MediaFlow)
     var ready by mutableStateOf(false)               // the transcription finished
+    var timing by mutableStateOf("")
     val source get() = dir.listFiles()?.firstOrNull { it.name.startsWith("source.") }
 
     fun hasTranslation() = cues.any { !it.translation.isNullOrBlank() }
@@ -71,7 +72,7 @@ class TProject(val id: String, val dir: File) {
     fun save() {
         val o = JSONObject().put("title", title).put("sourceName", sourceName).put("lang", lang).put("detected", detected).put("target", target)
             .put("speakersMode", speakersMode).put("duration", duration).put("created", created).put("style", style.toJson())
-            .put("cues", Subs.toJson(cues)).put("names", JSONArray(names.toList())).put("videoUri", videoUri ?: "").put("ready", ready)
+            .put("cues", Subs.toJson(cues)).put("names", JSONArray(names.toList())).put("videoUri", videoUri ?: "").put("ready", ready).put("timing", timing)
         File(dir, "project.json.tmp").apply { writeText(o.toString()); renameTo(File(dir, "project.json")) }
     }
 
@@ -101,7 +102,7 @@ class TProject(val id: String, val dir: File) {
                 created = o.optLong("created", dir.lastModified()); style = SubStyle.from(o.optJSONObject("style"))
                 cues.addAll(Subs.fromJson(o.optJSONArray("cues") ?: JSONArray()))
                 o.optJSONArray("names")?.let { a -> for (i in 0 until a.length()) names += a.getString(i) }
-                videoUri = o.optString("videoUri").ifEmpty { null }; ready = o.optBoolean("ready", cues.isNotEmpty())
+                videoUri = o.optString("videoUri").ifEmpty { null }; ready = o.optBoolean("ready", cues.isNotEmpty()); timing = o.optString("timing")
             }
         } catch (_: Exception) { null }
     }
@@ -203,7 +204,13 @@ object Transcriber {
         return r
     }
 
+    private fun elapsed(from: Long): String { val s = (System.currentTimeMillis() - from) / 1000; return "%d:%02d".format(s / 60, s % 60) }
+
     private suspend fun transcribe(app: Context, p: TProject, uri: Uri?, job: Job) {
+        val t0 = System.currentTimeMillis()
+        val timing = mutableListOf<String>()
+        var tStep = t0
+        fun lap(name: String) { timing += "$name ${elapsed(tStep)}"; tStep = System.currentTimeMillis() }
         // 1. the video is copied into the app, so it can be edited and played later
         val src: File
         if (uri != null) {
@@ -211,7 +218,9 @@ object Transcriber {
             val ext = p.sourceName.substringAfterLast('.', "mp4").lowercase().take(5)
             src = File(p.dir, "source.$ext")
             app.contentResolver.openInputStream(uri)!!.use { i -> src.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+            lap("import")
         } else src = p.source ?: throw Exception("The copy of the video was deleted")
+        tStep = System.currentTimeMillis()
         p.detected = if (p.lang != "auto") p.lang else ""
         p.duration = Converter.durationOf(app, Uri.fromFile(src))
         // 2. audio for analysis and for Whisper
@@ -220,9 +229,11 @@ object Transcriber {
         var r = ff(app, p, listOf("-i", src.path, "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", pcm.path), p.duration) { job.progress = it * 0.08f; Jobs.refreshNotification(app) }
         if (r.code != 0 || pcm.length() < 3200) throw Exception(if (r.log.contains("does not contain any stream") || r.log.contains("matches no streams")) "This video has no sound." else "Could not read the audio: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
         if (p.duration <= 0) p.duration = pcm.length() / 32000.0
+        lap("audio")
         // 3. analyse: pauses (to cut long audio) and voices (for the speakers)
         step(app, job, "Analysing the audio…", 0.08f)
-        val an = AudioAnalysis.run(pcm, { job.progress = 0.08f + it * 0.1f; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+        val an = AudioAnalysis.run(pcm, p.speakersMode != "off", { job.progress = 0.08f + it * 0.1f; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+        lap("analysis")
         val pieces = an.cuts(300.0)
         // 4. transcribe piece by piece (5-minute pieces: Whisper skips less in short pieces)
         val useMp3 = Ffmpeg.has(app, "libmp3lame")
@@ -256,44 +267,60 @@ object Transcriber {
             res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); wd += o } }
             return buildCues(sg, wd, strict)
         }
-        // 4a. the parts go to Groq 3 at a time (much faster); the first one alone when the language must be found
+        // 4a. each part: Groq (3 parts at a time) → missed-speech check → translation, all overlapping
         val results = arrayOfNulls<MutableList<Cue>>(pieces.size)
         val done = java.util.concurrent.atomic.AtomicInteger(0)
-        fun progressText() = if (pieces.size > 1) "Transcribing with Groq: ${done.get()}/${pieces.size} parts done…" else "Transcribing (Groq)…"
+        val translated = java.util.concurrent.atomic.AtomicInteger(0)
+        val wantTr = p.target.isNotEmpty()
+        fun progressText() = (if (pieces.size > 1) "Groq: ${done.get()}/${pieces.size} parts" else "Transcribing (Groq)") +
+            (if (wantTr) " · translated ${translated.get()}/${pieces.size}" else "") + " · ${elapsed(t0)}"
         step(app, job, progressText(), 0.18f)
+        val tGroq = System.currentTimeMillis()
         var startAt = 0
-        if (lang == "auto") { results[0] = whisper(pieces[0].first, pieces[0].second, null); done.incrementAndGet(); startAt = 1 }
+        if (lang == "auto") { results[0] = whisper(pieces[0].first, pieces[0].second, null); startAt = 1 }
         coroutineScope {
             val gate = kotlinx.coroutines.sync.Semaphore(3)
-            (startAt until pieces.size).map { i ->
+            val trGate = kotlinx.coroutines.sync.Semaphore(2)
+            pieces.indices.map { i ->
                 async(Dispatchers.IO) {
-                    gate.withPermit {
-                        val (a, b) = pieces[i]
-                        results[i] = whisper(a, b, null)
-                        val n = done.incrementAndGet()
-                        job.progress = 0.18f + 0.55f * n / pieces.size
+                    val (a, b) = pieces[i]
+                    val pc = gate.withPermit {
+                        val pc = if (i < startAt) results[i]!! else whisper(a, b, null)
+                        // places where someone talks but no text came back (only very sure text is kept)
+                        var tries = 0
+                        while (tries < 3) {
+                            val edges = listOf(a) + pc.sortedBy { it.start }.flatMap { listOf(it.start, it.end) } + listOf(b)
+                            val gap = edges.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
+                                .firstOrNull { (x, y) -> y - x >= 8.0 && speechIn(x, y) >= 4.0 && !checked(x, y) } ?: break
+                            tries++
+                            synchronized(checkedGaps) { markChecked(gap.first, gap.second) }
+                            val gx = (gap.first - 0.4).coerceAtLeast(0.0); val gy = (gap.second + 0.4).coerceAtMost(an.duration)
+                            val more = whisper(gx, gy, null, strict = true)
+                            pc += more.filter { c -> c.start >= gap.first - 0.5 && c.end <= gap.second + 0.5 && pc.none { o -> o.start < c.end && c.start < o.end } }
+                        }
+                        pc.sortBy { it.start }
+                        pc
+                    }
+                    results[i] = pc
+                    done.incrementAndGet()
+                    job.progress = 0.18f + 0.6f * (done.get() + translated.get()) / (pieces.size * (if (wantTr) 2 else 1))
+                    job.status = progressText(); Jobs.refreshNotification(app)
+                    // translate this part now, while the next parts are being transcribed
+                    if (wantTr && pc.isNotEmpty()) trGate.withPermit {
+                        val sl = lang.takeIf { it.length == 2 } ?: p.detected.takeIf { it.length == 2 } ?: "auto"
+                        if (p.target != sl) {
+                            val tr = translateLines(app, pc, sl, p.target, {}, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+                            pc.forEachIndexed { k, c -> c.translation = tr[k] }
+                        }
+                        translated.incrementAndGet()
+                        job.progress = 0.18f + 0.6f * (done.get() + translated.get()) / (pieces.size * 2)
                         job.status = progressText(); Jobs.refreshNotification(app)
                     }
                 }
             }.awaitAll()
         }
-        // 4b. places where someone talks but no text came back: transcribe them again (only very sure text is kept)
-        pieces.forEachIndexed { i, (a, b) ->
-            val pc = results[i] ?: mutableListOf()
-            var tries = 0
-            while (tries < 6) {
-                val edges = listOf(a) + pc.sortedBy { it.start }.flatMap { listOf(it.start, it.end) } + listOf(b)
-                val gap = edges.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
-                    .firstOrNull { (x, y) -> y - x >= 6.0 && speechIn(x, y) >= 3.0 && !checked(x, y) } ?: break
-                tries++
-                markChecked(gap.first, gap.second)
-                step(app, job, "Checking missed speech at ${fmt(gap.first)}…", 0.73f + 0.07f * i / pieces.size)
-                val gx = (gap.first - 0.4).coerceAtLeast(0.0); val gy = (gap.second + 0.4).coerceAtMost(an.duration)
-                val more = whisper(gx, gy, pc.lastOrNull { it.end <= gap.first + 0.5 }?.text?.replace('\n', ' ')?.takeLast(200), strict = true)
-                pc += more.filter { c -> c.start >= gap.first - 0.5 && c.end <= gap.second + 0.5 && pc.none { o -> o.start < c.end && c.start < o.end } }
-            }
-            cues += pc.sortedBy { it.start }
-        }
+        timing += "Groq${if (wantTr) " + translation" else ""} ${elapsed(tGroq)}"
+        pieces.indices.forEach { cues += results[it] ?: mutableListOf() }
         checkedGaps.clear()
         fixCues(cues)
         // 4c. subtitles only while someone talks: trim lines to the sound, drop lines over silence
@@ -302,31 +329,33 @@ object Transcriber {
         // 5. speakers
         if (p.speakersMode != "off") {
             step(app, job, "Detecting the speakers…", 0.82f)
+            tStep = System.currentTimeMillis()
             val n = Speakers.detect(an, cues, p.speakersMode.toIntOrNull() ?: 0)
             withContext(Dispatchers.Main) { p.names.clear(); for (k in 0 until n) p.names += "Speaker ${k + 1}" }
+            lap("speakers")
         }
         withContext(Dispatchers.Main) { p.cues.clear(); p.cues.addAll(cues); p.ready = true }
         pcm.delete()
         p.save()
-        // 6. translation
-        translate(p, job)
+        // 6. translation of anything still missing
+        tStep = System.currentTimeMillis()
+        translate(p, job, onlyMissing = true)
+        p.timing = "Done in ${elapsed(t0)} (" + timing.joinToString(" · ") + ")"
     }
 
-    private suspend fun translate(p: TProject, job: Job) {
+    private fun translateLines(app: Context, cues: List<Cue>, sl: String, tl: String, prog: (Float) -> Unit, status: (String) -> Unit, canceled: () -> Boolean): List<String> =
+        if (AiPrefs.get(app, "trEngine", "google") == "ai") Cloud.translateAi(app, cues.map { it.text.replace('\n', ' ') }, sl, tl, prog, status, canceled)
+        else translateBySentence(cues, sl, tl, prog, canceled)
+
+    private suspend fun translate(p: TProject, job: Job, onlyMissing: Boolean = false) {
         if (p.target.isEmpty() || p.target == p.detected) { withContext(Dispatchers.Main) { p.cues.forEach { it.translation = null } }; return }
         val app = MediaFlowApp.instance
-        val ai = AiPrefs.get(app, "trEngine", "google") == "ai"
+        val list = p.cues.toList().filter { !onlyMissing || it.translation.isNullOrBlank() }
+        if (list.isEmpty()) return
         val tname = Cloud.LANGS.firstOrNull { it.first == p.target }?.second ?: p.target
-        val list = p.cues.toList()
+        job.status = "Translating to $tname…"
         val sl = p.detected.takeIf { it.length == 2 } ?: "auto"
-        val prog: (Float) -> Unit = { job.progress = 0.84f + it * 0.1f; Jobs.refreshNotification(app) }
-        val tr: List<String> = if (ai) {
-            job.status = "Translating to $tname (AI, Groq)…"
-            Cloud.translateAi(app, list.map { it.text.replace('\n', ' ') }, sl, p.target, prog, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
-        } else {
-            job.status = "Translating to $tname (Google Translate)…"
-            translateBySentence(list, sl, p.target, prog) { isCanceled(p.id) }
-        }
+        val tr = translateLines(app, list, sl, p.target, { job.progress = 0.84f + it * 0.1f; Jobs.refreshNotification(app) }, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
         withContext(Dispatchers.Main) {
             list.forEachIndexed { i, c -> c.translation = tr[i] }
             val copy = p.cues.toList(); p.cues.clear(); p.cues.addAll(copy)
@@ -344,7 +373,7 @@ object Transcriber {
             val g = groups.lastOrNull()
             val prev = if (i > 0) cues[i - 1] else null
             val joins = g != null && prev != null && g.size < 5 && !Regex("[.?!…:;]$").containsMatchIn(prev.text.trim()) &&
-                c.start - prev.end < 1.5 && c.speaker == prev.speaker
+                c.start - prev.end < 1.5 && (c.speaker < 0 || prev.speaker < 0 || c.speaker == prev.speaker)
             if (joins) g!!.add(i) else groups += mutableListOf(i)
         }
         val texts = groups.map { g -> g.joinToString(" ") { cues[it].text.replace('\n', ' ').trim() } }
@@ -525,7 +554,7 @@ object Transcriber {
 
     // ----------------------------------------------------------- lines from Whisper words
     private val checkedGaps = mutableListOf<Pair<Double, Double>>()
-    private fun checked(x: Double, y: Double) = checkedGaps.any { abs(it.first - x) < 0.6 && abs(it.second - y) < 0.6 }
+    private fun checked(x: Double, y: Double) = synchronized(checkedGaps) { checkedGaps.toList() }.any { abs(it.first - x) < 0.6 && abs(it.second - y) < 0.6 }
     private fun markChecked(x: Double, y: Double) { checkedGaps += x to y }
     private fun fmt(t: Double) = "%d:%02d".format((t / 60).toInt(), (t % 60).toInt())
 
