@@ -179,7 +179,8 @@ private fun ProjectCard(p: TProject, onEdit: () -> Unit) {
                 }
                 p.videoUri?.let { v -> SmallAction("Video", R.drawable.ic_video) { PlayerHolder.open(ctx, listOf(PItem(Uri.parse(v), p.title + " (subtitles)"))) } }
                 if (p.ready) SmallAction("Edit text", R.drawable.ic_edit) { onEdit() }
-                if (p.ready) SmallAction("Make again", R.drawable.ic_convert) { Transcriber.rerender(ctx, p) }
+                if (p.ready) SmallAction("Make video again", R.drawable.ic_convert) { Transcriber.rerender(ctx, p) }
+                if (p.source != null) SmallAction("Transcribe again", R.drawable.ic_mic) { Transcriber.redo(ctx, p, Transcriber.Options(p.lang, p.target, p.speakersMode, p.style)) }
                 if (!p.ready && job?.state == Job.State.FAILED && p.source != null) SmallAction("Folder", R.drawable.ic_folder) { Storage.openFolder(ctx) }
                 if (p.videoUri != null || p.ready) SmallAction("Files", R.drawable.ic_folder) { Storage.openFolder(ctx) }
             }
@@ -222,7 +223,7 @@ private fun Editor(p: TProject, close: () -> Unit) {
                     }
                     FieldLabel("Translation")
                     Chips(listOf("" to "None") + LANG_CHIPS, newTarget) { newTarget = it }
-                    if (newTarget != p.target || (newTarget.isNotEmpty() && !p.hasTranslation())) TextButton(onClick = { save(); Transcriber.retranslate(ctx, p, newTarget); close() }) { Text("Translate again and make the video") }
+                    if (newTarget.isNotEmpty() || newTarget != p.target) TextButton(onClick = { save(); Transcriber.retranslate(ctx, p, newTarget); close() }) { Text("Translate again and make the video") }
                     TextButton(onClick = { showStyle = !showStyle }) { Text(if (showStyle) "Hide the look and result ▲" else "The look and the result ▼") }
                     if (showStyle) {
                         FieldLabel("Result")

@@ -24,6 +24,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.abs
 
 /** How the subtitles look in the video. */
 data class SubStyle(
@@ -127,6 +128,12 @@ object Transcriber {
         launch(app, p, "Transcribe") { job -> transcribe(app, p, uri, job); render(app, p, job) }
     }
 
+    /** Transcribe the same video again (new settings), from the copy kept in the app. */
+    fun redo(ctx: Context, p: TProject, o: Options) = launch(ctx.applicationContext, p, "Transcribe") { job ->
+        p.lang = o.lang; p.target = o.target; p.speakersMode = o.speakers; p.style = o.style
+        transcribe(ctx.applicationContext, p, null, job); render(ctx.applicationContext, p, job)
+    }
+
     /** Make the video / files again after editing the text or the style. */
     fun rerender(ctx: Context, p: TProject) = launch(ctx.applicationContext, p, "Subtitles") { job -> render(ctx.applicationContext, p, job) }
 
@@ -177,12 +184,16 @@ object Transcriber {
         return r
     }
 
-    private suspend fun transcribe(app: Context, p: TProject, uri: Uri, job: Job) {
+    private suspend fun transcribe(app: Context, p: TProject, uri: Uri?, job: Job) {
         // 1. the video is copied into the app, so it can be edited and played later
-        step(app, job, "Importing the video…", -1f)
-        val ext = p.sourceName.substringAfterLast('.', "mp4").lowercase().take(5)
-        val src = File(p.dir, "source.$ext")
-        app.contentResolver.openInputStream(uri)!!.use { i -> src.outputStream().use { i.copyTo(it, 1 shl 16) } }
+        val src: File
+        if (uri != null) {
+            step(app, job, "Importing the video…", -1f)
+            val ext = p.sourceName.substringAfterLast('.', "mp4").lowercase().take(5)
+            src = File(p.dir, "source.$ext")
+            app.contentResolver.openInputStream(uri)!!.use { i -> src.outputStream().use { o -> i.copyTo(o, 1 shl 16) } }
+        } else src = p.source ?: throw Exception("The copy of the video was deleted")
+        p.detected = if (p.lang != "auto") p.lang else ""
         p.duration = Converter.durationOf(app, Uri.fromFile(src))
         // 2. audio for analysis and for Whisper
         val pcm = File(p.dir, "audio.pcm")
@@ -193,26 +204,56 @@ object Transcriber {
         // 3. analyse: pauses (to cut long audio) and voices (for the speakers)
         step(app, job, "Analysing the audio…", 0.08f)
         val an = AudioAnalysis.run(pcm, { job.progress = 0.08f + it * 0.1f; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
-        val pieces = an.cuts(600.0)
-        // 4. transcribe piece by piece
-        val segs = mutableListOf<JSONObject>(); val words = mutableListOf<JSONObject>()
+        val pieces = an.cuts(300.0)
+        // 4. transcribe piece by piece (5-minute pieces: Whisper skips less in short pieces)
         val useMp3 = Ffmpeg.has(app, "libmp3lame")
         var lang = p.lang
+        val cues = mutableListOf<Cue>()
+        // loudness above which a window counts as "someone may be talking"
+        val sorted = an.energy.filter { it > -99f }.sorted()
+        val floor = if (sorted.isEmpty()) -60f else sorted[(sorted.size * 0.15).toInt().coerceIn(0, sorted.size - 1)]
+        val thr = maxOf(floor + 12f, -48f)
+        fun speechIn(x: Double, y: Double): Double {
+            val s0 = (x / an.win).toInt().coerceAtLeast(0); val s1 = (y / an.win).toInt().coerceAtMost(an.windows - 1)
+            var n = 0; for (w in s0..s1) if (an.energy[w] > thr) n++
+            return n * an.win
+        }
+        var idx = 0
+        fun whisper(x: Double, y: Double, prompt: String?): MutableList<Cue> {
+            val piece = File(p.dir, "piece${idx++}." + if (useMp3) "mp3" else "m4a")
+            val rr = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(x), "-t", f3(y - x), "-i", pcm.path) +
+                (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
+            if (rr.code != 0) throw Exception("Could not prepare the audio")
+            val res = Cloud.transcribe(app, piece, lang, prompt, { st -> job.status = st; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
+            piece.delete()
+            val dl = LANG_CODES[res.optString("language").lowercase()] ?: res.optString("language").take(2)
+            if (p.detected.isEmpty() && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl }
+            val sg = mutableListOf<JSONObject>(); val wd = mutableListOf<JSONObject>()
+            res.optJSONArray("segments")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); sg += o } }
+            res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { o -> o.put("start", o.getDouble("start") + x); o.put("end", o.getDouble("end") + x); wd += o } }
+            return buildCues(sg, wd)
+        }
         pieces.forEachIndexed { i, (a, b) ->
             val base = 0.18f + 0.62f * i / pieces.size
             step(app, job, if (pieces.size > 1) "Transcribing part ${i + 1}/${pieces.size} (Groq)…" else "Transcribing (Groq)…", base)
-            val piece = File(p.dir, "piece$i." + if (useMp3) "mp3" else "m4a")
-            r = ff(app, p, listOf("-f", "s16le", "-ar", "16000", "-ac", "1", "-ss", f3(a), "-t", f3(b - a), "-i", pcm.path) +
-                (if (useMp3) listOf("-c:a", "libmp3lame", "-b:a", "64k") else listOf("-c:a", "aac", "-b:a", "64k")) + piece.path, 0.0) {}
-            if (r.code != 0) throw Exception("Could not prepare the audio part ${i + 1}")
-            val res = Cloud.transcribe(app, piece, lang, { s -> job.status = s; Jobs.refreshNotification(app) }) { isCanceled(p.id) }
-            piece.delete()
-            val dl = LANG_CODES[res.optString("language").lowercase()] ?: res.optString("language").take(2)
-            if (i == 0 && dl.isNotEmpty()) { p.detected = dl; if (lang == "auto" && dl.length == 2) lang = dl }
-            res.optJSONArray("segments")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { s -> s.put("start", s.getDouble("start") + a); s.put("end", s.getDouble("end") + a); segs += s } }
-            res.optJSONArray("words")?.let { arr -> for (k in 0 until arr.length()) arr.getJSONObject(k).let { w -> w.put("start", w.getDouble("start") + a); w.put("end", w.getDouble("end") + a); words += w } }
+            val pc = whisper(a, b, cues.takeLast(3).joinToString(" ") { it.text.replace('\n', ' ') }.takeLast(200).ifEmpty { null })
+            // 4b. find places where someone talks but no text came back, and transcribe them again
+            var tries = 0
+            while (tries < 12) {
+                val edges = listOf(a) + pc.sortedBy { it.start }.flatMap { listOf(it.start, it.end) } + listOf(b)
+                val gap = edges.chunked(2).filter { it.size == 2 }.map { it[0] to it[1] }
+                    .firstOrNull { (x, y) -> y - x >= 4.0 && speechIn(x, y) >= 2.0 && pc.none { c -> c.start >= x - 0.01 && c.end <= y + 0.01 && c.start > x } && !checked(x, y) } ?: break
+                tries++
+                markChecked(gap.first, gap.second)
+                job.status = "Part ${i + 1}/${pieces.size}: checking missed speech at ${fmt(gap.first)}…"; Jobs.refreshNotification(app)
+                val gx = (gap.first - 0.4).coerceAtLeast(0.0); val gy = (gap.second + 0.4).coerceAtMost(an.duration)
+                val more = whisper(gx, gy, pc.lastOrNull { it.end <= gap.first + 0.5 }?.text?.replace('\n', ' ')?.takeLast(200))
+                pc += more.filter { c -> c.start >= gap.first - 0.5 && c.end <= gap.second + 0.5 && pc.none { o -> o.start < c.end && c.start < o.end } }
+            }
+            cues += pc.sortedBy { it.start }
         }
-        val cues = buildCues(segs, words)
+        checkedGaps.clear()
+        fixCues(cues)
         if (cues.isEmpty()) throw Exception("No speech was found in this video.")
         // 5. speakers
         if (p.speakersMode != "off") {
@@ -231,7 +272,7 @@ object Transcriber {
         if (p.target.isEmpty() || p.target == p.detected) { p.cues.forEach { it.translation = null }; return }
         job.status = "Translating to ${Cloud.LANGS.firstOrNull { it.first == p.target }?.second ?: p.target} (Google Translate)…"
         val list = p.cues.toList()
-        val tr = Cloud.translate(list.map { it.text }, p.target, { job.progress = 0.84f + it * 0.1f }) { isCanceled(p.id) }
+        val tr = Cloud.translate(list.map { it.text }, p.detected.takeIf { it.length == 2 } ?: "auto", p.target, { job.progress = 0.84f + it * 0.1f }) { isCanceled(p.id) }
         withContext(Dispatchers.Main) {
             list.forEachIndexed { i, c -> c.translation = tr[i] }
             // force the list to update
@@ -383,9 +424,22 @@ object Transcriber {
     }
 
     // ----------------------------------------------------------- lines from Whisper words
+    private val checkedGaps = mutableListOf<Pair<Double, Double>>()
+    private fun checked(x: Double, y: Double) = checkedGaps.any { abs(it.first - x) < 0.6 && abs(it.second - y) < 0.6 }
+    private fun markChecked(x: Double, y: Double) { checkedGaps += x to y }
+    private fun fmt(t: Double) = "%d:%02d".format((t / 60).toInt(), (t % 60).toInt())
+
+    /** Sorted, no overlaps, no lines repeated again and again (Whisper "loops"). */
+    private fun fixCues(cues: MutableList<Cue>) {
+        cues.sortBy { it.start }
+        var i = 2
+        while (i < cues.size) { if (cues[i].text == cues[i - 1].text && cues[i].text == cues[i - 2].text) cues.removeAt(i) else i++ }
+        for (k in 0 until cues.size - 1) if (cues[k].end > cues[k + 1].start) cues[k].end = maxOf(cues[k].start + 0.2, cues[k + 1].start)
+    }
+
     private fun buildCues(segs: List<JSONObject>, words: List<JSONObject>): MutableList<Cue> {
         val maxChars = 84
-        val bad = segs.filter { it.optDouble("no_speech_prob", 0.0) > 0.6 && it.optDouble("avg_logprob", 0.0) < -0.8 }.map { it.getDouble("start") to it.getDouble("end") }
+        val bad = segs.filter { it.optDouble("no_speech_prob", 0.0) > 0.85 && it.optDouble("avg_logprob", 0.0) < -1.0 }.map { it.getDouble("start") to it.getDouble("end") }
         fun inBad(t: Double) = bad.any { t >= it.first && t <= it.second }
         val cues = mutableListOf<Cue>()
         if (words.isNotEmpty()) {
@@ -405,7 +459,7 @@ object Transcriber {
         } else {
             for (s in segs) {
                 val t = s.optString("text").trim()
-                if (t.isEmpty() || (s.optDouble("no_speech_prob", 0.0) > 0.6 && s.optDouble("avg_logprob", 0.0) < -0.8)) continue
+                if (t.isEmpty() || (s.optDouble("no_speech_prob", 0.0) > 0.85 && s.optDouble("avg_logprob", 0.0) < -1.0)) continue
                 cues += Cue(s.getDouble("start"), s.getDouble("end"), t)
             }
         }

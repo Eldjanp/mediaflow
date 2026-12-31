@@ -39,7 +39,7 @@ object Cloud {
 
     // ----------------------------------------------------------- Groq Whisper
     /** Sends one audio file to Groq and returns the verbose JSON (segments + words). */
-    fun transcribe(ctx: Context, file: File, lang: String?, status: (String) -> Unit, canceled: () -> Boolean): JSONObject {
+    fun transcribe(ctx: Context, file: File, lang: String?, prompt: String?, status: (String) -> Unit, canceled: () -> Boolean): JSONObject {
         val key = AiPrefs.groqKey(ctx)
         if (key.isEmpty()) throw Exception("Add your free Groq API key in Settings → Transcription first.")
         val model = AiPrefs.model(ctx)
@@ -54,6 +54,7 @@ object Cloud {
             field("timestamp_granularities[]", "word")
             field("temperature", "0")
             if (!lang.isNullOrEmpty() && lang != "auto") field("language", lang)
+            if (!prompt.isNullOrBlank()) field("prompt", prompt)
             body.write("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"${file.name}\"\r\nContent-Type: ${if (file.extension == "mp3") "audio/mpeg" else "audio/mp4"}\r\n\r\n".toByteArray())
             body.write(file.readBytes())
             body.write("\r\n--$boundary--\r\n".toByteArray())
@@ -92,11 +93,11 @@ object Cloud {
     }
 
     // ----------------------------------------------------------- Google Translate (no key)
-    private fun googleBatch(lines: List<String>, tl: String, canceled: () -> Boolean): Pair<List<String>, String> {
+    private fun googleBatch(lines: List<String>, sl: String, tl: String, canceled: () -> Boolean): Pair<List<String>, String> {
         for (attempt in 0 until 6) {
             if (canceled()) throw CanceledError()
             val r = try {
-                val c = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${URLEncoder.encode(tl, "UTF-8")}&dt=t").openConnection() as HttpURLConnection
+                val c = URL("https://translate.googleapis.com/translate_a/single?client=gtx&sl=${URLEncoder.encode(sl, "UTF-8")}&tl=${URLEncoder.encode(tl, "UTF-8")}&dt=t").openConnection() as HttpURLConnection
                 c.requestMethod = "POST"; c.doOutput = true; c.connectTimeout = 20000; c.readTimeout = 60000
                 c.setRequestProperty("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
                 c.setRequestProperty("User-Agent", UA)
@@ -120,20 +121,33 @@ object Cloud {
     }
 
     /** Translates every line with Google Translate. Lines are sent in batches, keeping the line count. */
-    fun translate(lines: List<String>, tl: String, progress: (Float) -> Unit, canceled: () -> Boolean): List<String> {
+    private fun norm(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+
+    /** Translates every line with Google Translate. Lines go in batches; lines that come back untranslated are tried again one by one. */
+    fun translate(lines: List<String>, sl: String, tl: String, progress: (Float) -> Unit, canceled: () -> Boolean): List<String> {
         val out = MutableList(lines.size) { "" }
         var i = 0
         while (i < lines.size) {
             var j = i; var len = 0
-            while (j < lines.size && j - i < 60 && len + lines[j].length < 4000) { len += lines[j].length + 1; j++ }
+            while (j < lines.size && j - i < 40 && len + lines[j].length < 3500) { len += lines[j].length + 1; j++ }
             if (j == i) j = i + 1
             val batch = lines.subList(i, j).map { it.replace('\n', ' ') }
-            var res = googleBatch(batch, tl, canceled).first
-            if (res.size != batch.size) res = batch.map { googleBatch(listOf(it), tl, canceled).first.joinToString(" ") } // line count changed: one by one
-            for (k in batch.indices) out[i + k] = res[k].ifBlank { batch[k] }
+            var res = googleBatch(batch, sl, tl, canceled).first
+            if (res.size != batch.size) res = batch.map { googleBatch(listOf(it), sl, tl, canceled).first.joinToString(" ") } // line count changed: one by one
+            for (k in batch.indices) out[i + k] = res.getOrElse(k) { "" }
             i = j
-            progress(i.toFloat() / lines.size)
+            progress(0.9f * i / lines.size)
         }
+        // lines still the same as the original (or empty): once more, alone, then with automatic language
+        val bad = lines.indices.filter { k -> val o = norm(lines[k]); o.length >= 4 && (out[k].isBlank() || norm(out[k]) == o) }
+        bad.take(400).forEachIndexed { n, k ->
+            val one = lines[k].replace('\n', ' ')
+            var t = googleBatch(listOf(one), sl, tl, canceled).first.joinToString(" ")
+            if ((t.isBlank() || norm(t) == norm(one)) && sl != "auto") t = googleBatch(listOf(one), "auto", tl, canceled).first.joinToString(" ")
+            if (t.isNotBlank()) out[k] = t
+            progress(0.9f + 0.1f * (n + 1) / bad.size.coerceAtLeast(1))
+        }
+        for (k in out.indices) if (out[k].isBlank()) out[k] = lines[k]
         return out
     }
 
