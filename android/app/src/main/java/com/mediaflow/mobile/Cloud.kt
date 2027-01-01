@@ -255,7 +255,8 @@ object Cloud {
         if (key.isEmpty()) throw Exception("Add your Groq API key in Settings first.")
         val model = pickModel(key)
         val sys = "You are a professional film and TV subtitle translator. Translate subtitles from ${langName(sl)} into ${langName(tl)}. " +
-            "The lines are consecutive parts of one conversation: a sentence may continue on the next line, so read the context and translate the meaning, " +
+            "The lines are consecutive parts of one conversation (often a film or a video); a sentence may continue on the next line, so read the context and translate the meaning, " +
+            "not word by word, with correct grammar and the right tone (casual speech stays casual). " +
             "natural and spoken, like a native ${langName(tl)} subtitler would. Keep each line's content in that same line (do not move words between lines), " +
             "keep names, keep it short enough to read. Do not add notes. Answer only with a JSON object that has exactly the same keys as the input, " +
             "each value the translated line."

@@ -344,7 +344,7 @@ object Transcriber {
     }
 
     private fun translateLines(app: Context, cues: List<Cue>, sl: String, tl: String, prog: (Float) -> Unit, status: (String) -> Unit, canceled: () -> Boolean): List<String> =
-        if (AiPrefs.get(app, "trEngine", "google") == "ai") Cloud.translateAi(app, cues.map { it.text.replace('\n', ' ') }, sl, tl, prog, status, canceled)
+        if (AiPrefs.get(app, "trEngine", "ai") == "ai") Cloud.translateAi(app, cues.map { it.text.replace('\n', ' ') }, sl, tl, prog, status, canceled)
         else translateBySentence(cues, sl, tl, prog, canceled)
 
     private suspend fun translate(p: TProject, job: Job, onlyMissing: Boolean = false) {
@@ -367,25 +367,9 @@ object Transcriber {
      * Google translates half-sentences badly. Lines that belong to one sentence are translated together,
      * then the translation is shared out over the lines again.
      */
-    private fun translateBySentence(cues: List<Cue>, sl: String, tl: String, prog: (Float) -> Unit, canceled: () -> Boolean): List<String> {
-        val groups = mutableListOf<MutableList<Int>>()
-        cues.forEachIndexed { i, c ->
-            val g = groups.lastOrNull()
-            val prev = if (i > 0) cues[i - 1] else null
-            val joins = g != null && prev != null && g.size < 5 && !Regex("[.?!…:;]$").containsMatchIn(prev.text.trim()) &&
-                c.start - prev.end < 1.5 && (c.speaker < 0 || prev.speaker < 0 || c.speaker == prev.speaker)
-            if (joins) g!!.add(i) else groups += mutableListOf(i)
-        }
-        val texts = groups.map { g -> g.joinToString(" ") { cues[it].text.replace('\n', ' ').trim() } }
-        val trs = Cloud.translate(texts, sl, tl, prog, canceled)
-        val out = MutableList(cues.size) { "" }
-        groups.forEachIndexed { gi, g ->
-            if (g.size == 1) { out[g[0]] = trs[gi]; return@forEachIndexed }
-            val parts = splitLike(trs[gi], g.map { cues[it].text.replace('\n', ' ').trim().length })
-            g.forEachIndexed { k, ci -> out[ci] = parts[k] }
-        }
-        return out
-    }
+    private fun translateBySentence(cues: List<Cue>, sl: String, tl: String, prog: (Float) -> Unit, canceled: () -> Boolean): List<String> =
+        // lines now follow sentences, so each line is translated as it is and stays exactly under its own time
+        Cloud.translate(cues.map { it.text.replace('\n', ' ').trim() }, sl, tl, prog, canceled)
 
     /** Cuts [text] into pieces with the same proportions as [lens], at spaces (after a comma if one is near). */
     private fun splitLike(text: String, lens: List<Int>): List<String> {
@@ -563,20 +547,15 @@ object Transcriber {
      * Each line is cut to the part where there is voice, and is not kept longer than needed to read it.
      */
     private fun tighten(cues: MutableList<Cue>, an: AudioAnalysis, thr: Float) {
-        val out = mutableListOf<Cue>()
+        // No line is removed here (in films the voice is often not louder than the music, so loudness cannot decide).
+        // Only the end is shortened: a line stays on screen as long as the words last, plus reading time – not over the action after them.
         for (c in cues) {
-            val s0 = (c.start / an.win).toInt().coerceIn(0, an.windows - 1); val s1 = (c.end / an.win).toInt().coerceIn(s0, an.windows - 1)
-            var first = -1; var last = -1; var voiced = 0
-            for (w in s0..s1) if (an.energy[w] > thr) { if (first < 0) first = w; last = w; voiced++ }
-            if (voiced * an.win < 0.25) continue                           // no voice at all under this line
-            val start = maxOf(c.start, first * an.win - 0.1)
-            var end = minOf(c.end, (last + 1) * an.win + 0.35)
             val chars = c.text.replace("\n", " ").length
-            end = minOf(end, start + 2.0 + chars * 0.09)                  // not longer than needed to read it
-            out += c.copy(start = start, end = maxOf(end, start + 0.8))
+            val read = 1.4 + chars * 0.08
+            c.end = minOf(c.end + 0.2, c.start + read + 1.0)
+            if (c.end - c.start < 0.9) c.end = c.start + 0.9
         }
-        for (i in 0 until out.size - 1) if (out[i].end > out[i + 1].start) out[i].end = maxOf(out[i].start + 0.3, out[i + 1].start - 0.04)
-        cues.clear(); cues.addAll(out)
+        for (i in 0 until cues.size - 1) if (cues[i].end > cues[i + 1].start) cues[i].end = maxOf(cues[i].start + 0.3, cues[i + 1].start - 0.04)
     }
 
     /** Sorted, no overlaps, no lines repeated again and again (Whisper "loops"). */
@@ -608,7 +587,7 @@ object Transcriber {
         if (isHallucination(s.optString("text"))) return false
         if (cr > 2.4) return false                       // the same words again and again
         if (strict) return ns < 0.4 && lp > -0.6
-        return !(ns > 0.6 && lp < -0.9) && lp > -1.3
+        return !(ns > 0.6 && lp < -1.0) && lp > -1.6
     }
 
     private fun buildCues(segs: List<JSONObject>, words: List<JSONObject>, strict: Boolean = false): MutableList<Cue> {
@@ -625,8 +604,9 @@ object Transcriber {
                 val c = cur
                 if (c == null) { cur = Cue(s, e, tx); continue }
                 val cand = c.text + " " + tx
-                val endsSentence = Regex("[.?!…]$").containsMatchIn(c.text)
-                if (cand.length > maxChars || s - c.end > 0.7 || e - c.start > 6 || (endsSentence && c.text.length > maxChars * 0.35)) { cues += c; cur = Cue(s, e, tx) }
+                val endsSentence = Regex("[.?!…][\"'»)]*$").containsMatchIn(c.text)
+                val endsClause = Regex("[,;:]$").containsMatchIn(c.text) && c.text.length > maxChars * 0.5
+                if (cand.length > maxChars || s - c.end > 0.7 || e - c.start > 6 || endsSentence || endsClause) { cues += c; cur = Cue(s, e, tx) }
                 else { c.text = cand; c.end = e }
             }
             cur?.let { cues += it }

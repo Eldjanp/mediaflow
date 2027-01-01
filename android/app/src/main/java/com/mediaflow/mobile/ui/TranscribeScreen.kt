@@ -127,9 +127,9 @@ fun GroqKeyBox(onSaved: (String) -> Unit) {
 @Composable
 fun TranslatorChoice() {
     val ctx = LocalContext.current
-    var eng by remember { mutableStateOf(AiPrefs.get(ctx, "trEngine", "google")) }
+    var eng by remember { mutableStateOf(AiPrefs.get(ctx, "trEngine", "ai")) }
     FieldLabel("Translate with")
-    Chips(listOf("google" to "Google Translate", "ai" to "AI on Groq (more natural)"), eng) { eng = it; AiPrefs.set(ctx, "trEngine", it) }
+    Chips(listOf("ai" to "AI on Groq (best)", "google" to "Google Translate"), eng) { eng = it; AiPrefs.set(ctx, "trEngine", it) }
     Text(if (eng == "ai") "Uses the same Groq key. Understands the whole conversation, so the translation reads naturally." else "Whole sentences are translated together, then shared out over the lines.", color = Muted, fontSize = 12.sp)
 }
 

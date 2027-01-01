@@ -25,8 +25,8 @@ data class Palette(
     val muted: Color, val txt: Color, val txt2: Color,
 )
 
-val DarkPalette = Palette(true, Color(0xFF0F1117), Color(0xFF151823), Color(0xFF1B1F2D), Color(0xFF2A2F40), Color(0xFF8A92A8), Color(0xFFE8EBF4), Color(0xFFC3C9DA))
-val LightPalette = Palette(false, Color(0xFFF4F5FA), Color(0xFFFFFFFF), Color(0xFFECEEF5), Color(0xFFD9DDE8), Color(0xFF5E6678), Color(0xFF151823), Color(0xFF3A4152))
+val DarkPalette = Palette(true, Color(0xFF090B12), Color(0xFF12151F), Color(0xFF1A1E2C), Color(0xFF262B3D), Color(0xFF8C93AB), Color(0xFFF1F3FA), Color(0xFFC6CBDC))
+val LightPalette = Palette(false, Color(0xFFF3F4FB), Color(0xFFFFFFFF), Color(0xFFEDEFF7), Color(0xFFDDE1EC), Color(0xFF5E6678), Color(0xFF12151F), Color(0xFF394052))
 
 val LocalPal = staticCompositionLocalOf { DarkPalette }
 
@@ -42,7 +42,23 @@ val Acc = Color(0xFF7C5CFF)
 val Cyan = Color(0xFF21D4FD)
 val Good = Color(0xFF1FA463)
 val Bad = Color(0xFFE5484D)
-val BrandGradient = Brush.horizontalGradient(listOf(Acc, Cyan))
+val Pink = Color(0xFFFF4FA3)
+val Orange = Color(0xFFFF8A3D)
+val Green = Color(0xFF22C58B)
+val BrandGradient = Brush.linearGradient(listOf(Acc, Color(0xFFB04BFF), Pink))
+val BrandGradientH = Brush.horizontalGradient(listOf(Acc, Color(0xFFB04BFF), Pink))
+
+/** The colour of each part of the app. */
+data class Module(val key: String, val title: String, val sub: String, val icon: Int, val a: Color, val b: Color) {
+    val brush get() = Brush.linearGradient(listOf(a, b))
+}
+val MODULES = listOf(
+    Module("home", "Home", "Everything in one place", com.mediaflow.mobile.R.drawable.ic_spark, Acc, Pink),
+    Module("download", "Downloads", "Videos & music from links", com.mediaflow.mobile.R.drawable.ic_download, Color(0xFF2F80FF), Cyan),
+    Module("player", "Player", "Watch with subtitles", com.mediaflow.mobile.R.drawable.ic_play, Acc, Color(0xFFB04BFF)),
+    Module("transcribe", "Transcribe", "Speech → subtitles → translation", com.mediaflow.mobile.R.drawable.ic_mic, Pink, Orange),
+    Module("convert", "Converter", "29 tools for video, images, PDF", com.mediaflow.mobile.R.drawable.ic_convert, Green, Color(0xFF1FB5C9)),
+)
 
 /** "system", "dark" or "light" – saved between starts. */
 object ThemeMode {

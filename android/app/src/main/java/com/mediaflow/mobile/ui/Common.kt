@@ -14,6 +14,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -33,18 +36,39 @@ import java.net.URL
 
 @Composable
 fun MfCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    val dark = LocalPal.current.dark
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(16.dp)).padding(14.dp),
+        modifier.fillMaxWidth()
+            .shadow(if (dark) 0.dp else 6.dp, RoundedCornerShape(22.dp), ambientColor = Acc.copy(alpha = .15f), spotColor = Acc.copy(alpha = .15f))
+            .clip(RoundedCornerShape(22.dp))
+            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Bg2, Bg2.copy(alpha = if (dark) .92f else 1f))))
+            .border(1.dp, androidx.compose.ui.graphics.Brush.linearGradient(listOf(Acc.copy(alpha = .35f), Line, Pink.copy(alpha = .22f))), RoundedCornerShape(22.dp))
+            .padding(16.dp),
         content = content,
     )
 }
 
 @Composable
+fun SectionTitle(t: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(width = 4.dp, height = 18.dp).clip(RoundedCornerShape(2.dp)).background(BrandGradient))
+        Spacer(Modifier.width(8.dp))
+        Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+        if (action != null) Text(action, color = Acc, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(6.dp))
+    }
+}
+
+@Composable
 fun GradientButton(text: String, icon: Int? = null, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.96f else 1f, label = "press")
     Box(
-        modifier.fillMaxWidth().height(52.dp).clip(RoundedCornerShape(14.dp))
-            .background(if (enabled) BrandGradient else androidx.compose.ui.graphics.SolidColor(Line))
-            .clickable(enabled = enabled, onClick = onClick),
+        modifier.fillMaxWidth().height(54.dp).graphicsLayer { scaleX = scale; scaleY = scale }
+            .shadow(if (enabled) 10.dp else 0.dp, RoundedCornerShape(18.dp), ambientColor = Acc, spotColor = Pink)
+            .clip(RoundedCornerShape(18.dp))
+            .background(if (enabled) BrandGradientH else androidx.compose.ui.graphics.SolidColor(Line))
+            .clickable(enabled = enabled, interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -60,9 +84,9 @@ fun Chips(options: List<Pair<String, String>>, selected: String, onSelect: (Stri
         options.forEach { (k, label) ->
             val on = k == selected
             Box(
-                Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Acc.copy(alpha = 0.22f) else Panel)
-                    .border(1.dp, if (on) Acc else Line, RoundedCornerShape(10.dp)).clickable { onSelect(k) }.padding(horizontal = 12.dp, vertical = 8.dp),
-            ) { Text(label, fontSize = 13.sp, color = if (on) Txt else Txt2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
+                Modifier.clip(RoundedCornerShape(50)).then(if (on) Modifier.background(BrandGradientH) else Modifier.background(Panel).border(1.dp, Line, RoundedCornerShape(50)))
+                    .clickable { onSelect(k) }.padding(horizontal = 14.dp, vertical = 8.dp),
+            ) { Text(label, fontSize = 13.sp, color = if (on) Color.White else Txt2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
         }
     }
 }
@@ -108,7 +132,7 @@ fun JobCard(job: Job, onCancel: () -> Unit, onRemove: () -> Unit) {
         }
         if (job.state == Job.State.RUNNING) {
             Spacer(Modifier.height(10.dp))
-            if (job.progress >= 0f) LinearProgressIndicator(progress = { job.progress }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Acc, trackColor = Panel)
+            if (job.progress >= 0f) GradientProgress(job.progress)
             else LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)), color = Acc, trackColor = Panel)
         }
         if (job.state == Job.State.FAILED && job.kind == "download") {
@@ -134,9 +158,17 @@ fun JobCard(job: Job, onCancel: () -> Unit, onRemove: () -> Unit) {
 }
 
 @Composable
+fun GradientProgress(p: Float) {
+    val v by androidx.compose.animation.core.animateFloatAsState(p.coerceIn(0f, 1f), label = "progress")
+    Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Panel)) {
+        Box(Modifier.fillMaxWidth(v).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(BrandGradientH))
+    }
+}
+
+@Composable
 fun SmallAction(text: String, icon: Int, onClick: () -> Unit) {
     Row(
-        Modifier.clip(RoundedCornerShape(10.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp),
+        Modifier.clip(RoundedCornerShape(50)).background(Panel).border(1.dp, Line, RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(icon), null, tint = Txt, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(text, fontSize = 13.sp)
