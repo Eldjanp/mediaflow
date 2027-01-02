@@ -15,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.ui.graphics.Color
@@ -60,12 +61,21 @@ fun SectionTitle(t: String, action: String? = null, onAction: () -> Unit = {}) {
 fun GradientButton(text: String, icon: Int? = null, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
     val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val pressed by src.collectIsPressedAsState()
-    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.96f else 1f, label = "press")
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f), label = "press")
+    // a soft light that moves across the button
+    val t = androidx.compose.animation.core.rememberInfiniteTransition(label = "sheen")
+    val x by t.animateFloat(-0.6f, 1.6f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(2600, delayMillis = 900, easing = androidx.compose.animation.core.LinearEasing)), label = "sheenX")
     Box(
         modifier.fillMaxWidth().height(54.dp).graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(RoundedCornerShape(16.dp))
-            .background(if (enabled) androidx.compose.ui.graphics.SolidColor(Acc) else androidx.compose.ui.graphics.SolidColor(Line))
-            .clickable(enabled = enabled, interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
+            .background(if (enabled) BrandGradientH else androidx.compose.ui.graphics.SolidColor(Line))
+            .clickable(enabled = enabled, interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick)
+            .drawWithContent {
+                drawContent()
+                if (enabled) drawRect(androidx.compose.ui.graphics.Brush.linearGradient(
+                    listOf(Color.Transparent, Color.White.copy(alpha = .22f), Color.Transparent),
+                    start = androidx.compose.ui.geometry.Offset(size.width * x - size.height * 2, 0f), end = androidx.compose.ui.geometry.Offset(size.width * x, size.height)))
+            },
         contentAlignment = Alignment.Center,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -78,21 +88,29 @@ fun GradientButton(text: String, icon: Int? = null, enabled: Boolean = true, mod
 @Composable
 fun Chips(options: List<Pair<String, String>>, selected: String, onSelect: (String) -> Unit) {
     Row(Modifier.fillMaxWidth().horizontalScrollSafe(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        options.forEach { (k, label) ->
-            val on = k == selected
-            Box(
-                Modifier.clip(RoundedCornerShape(50)).then(if (on) Modifier.background(Acc) else Modifier.background(Panel).border(1.dp, Line, RoundedCornerShape(50)))
-                    .clickable { onSelect(k) }.padding(horizontal = 14.dp, vertical = 8.dp),
-            ) { Text(label, fontSize = 13.sp, color = if (on) Color.White else Txt2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
-        }
+        options.forEach { (k, label) -> Chip(label, k == selected) { onSelect(k) } }
     }
+}
+
+/** A filled label: tinted when off, solid accent when on – the change is animated. */
+@Composable
+fun Chip(label: String, on: Boolean, onClick: () -> Unit) {
+    val bg by androidx.compose.animation.animateColorAsState(if (on) Acc else Acc.copy(alpha = if (LocalPal.current.dark) .16f else .09f), androidx.compose.animation.core.tween(250), label = "chipBg")
+    val fg by androidx.compose.animation.animateColorAsState(if (on) Color.White else AccText, androidx.compose.animation.core.tween(250), label = "chipFg")
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.92f else if (on) 1.03f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f), label = "chipScale")
+    Box(
+        Modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(50)).background(bg)
+            .clickable(interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current) { onClick() }.padding(horizontal = 14.dp, vertical = 8.dp),
+    ) { Text(label, fontSize = 13.sp, color = fg, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium) }
 }
 
 @Composable
 fun Modifier.horizontalScrollSafe(): Modifier = this.then(Modifier.horizontalScroll(rememberScrollState()))
 
 @Composable
-fun FieldLabel(t: String) = Text(t, color = Muted, fontSize = 12.sp, modifier = Modifier.padding(top = 10.dp, bottom = 6.dp))
+fun FieldLabel(t: String) = Text(t, color = Txt2, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 12.dp, bottom = 6.dp))
 
 /** small thumbnail loaded from the web */
 @Composable
@@ -164,10 +182,34 @@ fun GradientProgress(p: Float) {
 
 @Composable
 fun SmallAction(text: String, icon: Int, onClick: () -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.93f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.5f), label = "smallScale")
+    val bg by androidx.compose.animation.animateColorAsState(if (pressed) Acc else Acc.copy(alpha = if (LocalPal.current.dark) .18f else .10f), label = "smallBg")
+    val fg = if (pressed) Color.White else AccText
     Row(
-        Modifier.clip(RoundedCornerShape(50)).background(Panel).border(1.dp, Line, RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
+        Modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clip(RoundedCornerShape(50)).background(bg)
+            .clickable(interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick).padding(horizontal = 14.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(icon), null, tint = Txt, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(text, fontSize = 13.sp)
+        Icon(painterResource(icon), null, tint = fg, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp)); Text(text, fontSize = 13.sp, color = fg, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+/** Second button of the app: filled with a light accent tint, springs when pressed (replaces the outlined buttons everywhere). */
+@Composable
+fun OutlinedButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(14.dp), content: @Composable RowScope.() -> Unit) {
+    val src = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.95f else 1f, androidx.compose.animation.core.spring(dampingRatio = 0.55f), label = "btnScale")
+    val bg by androidx.compose.animation.animateColorAsState(if (pressed) Acc.copy(alpha = .30f) else Acc.copy(alpha = if (LocalPal.current.dark) .18f else .10f), label = "btnBg")
+    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides (if (enabled) AccText else Muted)) {
+        Row(
+            modifier.defaultMinSize(minHeight = 44.dp).graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else .5f }.clip(shape).background(bg)
+                .clickable(enabled = enabled, interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
+        ) {
+            androidx.compose.material3.ProvideTextStyle(androidx.compose.ui.text.TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 14.sp)) { content() }
+        }
     }
 }

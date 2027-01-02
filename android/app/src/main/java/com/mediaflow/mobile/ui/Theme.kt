@@ -42,6 +42,9 @@ val Txt2: Color @Composable @ReadOnlyComposable get() = LocalPal.current.txt2
 val Acc = Color(0xFF2F6FED)
 val AccDark = Color(0xFF2558C7)
 val Cyan = Color(0xFF3C82F6)
+val AccLight = Color(0xFF7EA6FF)
+/** Accent for text and icons on a light tint: brighter in dark mode so it stays readable. */
+val AccText: Color @Composable @ReadOnlyComposable get() = if (LocalPal.current.dark) AccLight else Acc
 val Good = Color(0xFF1E9E5A)
 val Bad = Color(0xFFD64545)
 val Pink = AccDark
@@ -92,6 +95,7 @@ fun MediaFlowTheme(content: @Composable () -> Unit) {
         secondaryContainer = Color(0xFFDCE7FD), onSecondaryContainer = Color(0xFF14326E),
     )
     CompositionLocalProvider(LocalPal provides p) {
-        MaterialTheme(colorScheme = scheme, content = content)
+        // every text/icon without its own colour follows the look (white-ish in dark, black-ish in light)
+        MaterialTheme(colorScheme = scheme) { CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides p.txt, content = content) }
     }
 }

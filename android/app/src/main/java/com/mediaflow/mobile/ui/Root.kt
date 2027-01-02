@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -48,11 +49,17 @@ import com.mediaflow.mobile.R
 import com.mediaflow.mobile.Storage
 import kotlinx.coroutines.launch
 
-/** The logo: play sign on the accent colour. */
+/** The logo: a blue ring that turns slowly around the play sign, which "breathes". */
 @Composable
 fun Logo(size: Int = 38) {
-    Box(Modifier.size(size.dp).clip(RoundedCornerShape((size * 0.3).dp)).background(BrandGradient), contentAlignment = Alignment.Center) {
-        Icon(painterResource(R.drawable.ic_play), null, tint = Color.White, modifier = Modifier.size((size * 0.5).dp))
+    val t = rememberInfiniteTransition(label = "logo")
+    val angle by t.animateFloat(0f, 360f, infiniteRepeatable(tween(5000, easing = LinearEasing), RepeatMode.Restart), label = "angle")
+    val pulse by t.animateFloat(0.92f, 1.06f, infiniteRepeatable(tween(1400), RepeatMode.Reverse), label = "pulse")
+    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().rotate(angle).clip(RoundedCornerShape((size * 0.32).dp)).background(Brush.sweepGradient(listOf(AccLight, Acc, AccDark, Color(0xFF1B3F94), AccLight))))
+        Box(Modifier.fillMaxSize(0.84f).clip(RoundedCornerShape((size * 0.27).dp)).background(BrandGradient), contentAlignment = Alignment.Center) {
+            Icon(painterResource(R.drawable.ic_play), null, tint = Color.White, modifier = Modifier.size((size * 0.48).dp).graphicsLayer { scaleX = pulse; scaleY = pulse })
+        }
     }
 }
 
@@ -198,7 +205,7 @@ private fun SideMenu(me: com.mediaflow.mobile.User, page: String, open: (String)
             MenuRow(R.drawable.ic_play, "Sign in to YouTube", "When YouTube asks “not a bot”", false) { ctx.startActivity(Intent(ctx, LoginActivity::class.java)) }
             MenuRow(R.drawable.ic_help, "Help", "How to use MediaFlow", page == "help") { open("help") }
             HorizontalDivider(Modifier.padding(vertical = 8.dp, horizontal = 20.dp), color = Line)
-            MenuRow(R.drawable.ic_logout, "Log out", "Back to the login screen", false) { com.mediaflow.mobile.Auth.logout() }
+            MenuRow(R.drawable.ic_logout, "Log out", "Back to the login screen", false, danger = true) { com.mediaflow.mobile.Auth.logout() }
             Spacer(Modifier.height(16.dp))
             val v = try { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName } catch (_: Exception) { "" }
             Text("MediaFlow $v", color = Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp))
@@ -218,16 +225,18 @@ private fun SideMenu(me: com.mediaflow.mobile.User, page: String, open: (String)
 }
 
 @Composable
-private fun MenuRow(icon: Int, title: String, sub: String, on: Boolean, onClick: () -> Unit) {
+private fun MenuRow(icon: Int, title: String, sub: String, on: Boolean, danger: Boolean = false, onClick: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp).clip(RoundedCornerShape(16.dp))
-            .background(if (on) Acc.copy(alpha = .12f) else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp),
+            .background(if (on) Acc.copy(alpha = .14f) else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(icon), null, tint = if (on) Acc else Txt2, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(16.dp))
+        Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(if (danger) Brush.linearGradient(listOf(Color(0xFFD64545), Color(0xFFB03535))) else BrandGradient), contentAlignment = Alignment.Center) {
+            Icon(painterResource(icon), null, tint = Color.White, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (on) Acc else Txt)
+            Text(title, fontWeight = FontWeight.SemiBold, fontSize = 15.sp, color = if (on) AccText else Txt)
             Text(sub, color = Muted, fontSize = 12.sp, maxLines = 1)
         }
     }
