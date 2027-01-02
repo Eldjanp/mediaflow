@@ -25,8 +25,8 @@ data class Palette(
     val muted: Color, val txt: Color, val txt2: Color,
 )
 
-val DarkPalette = Palette(true, Color(0xFF090B12), Color(0xFF12151F), Color(0xFF1A1E2C), Color(0xFF262B3D), Color(0xFF8C93AB), Color(0xFFF1F3FA), Color(0xFFC6CBDC))
-val LightPalette = Palette(false, Color(0xFFF3F4FB), Color(0xFFFFFFFF), Color(0xFFEDEFF7), Color(0xFFDDE1EC), Color(0xFF5E6678), Color(0xFF12151F), Color(0xFF394052))
+val DarkPalette = Palette(true, Color(0xFF0E1116), Color(0xFF161A21), Color(0xFF1E232C), Color(0xFF2B313C), Color(0xFF8B93A3), Color(0xFFECEFF4), Color(0xFFC4CAD6))
+val LightPalette = Palette(false, Color(0xFFF4F6F9), Color(0xFFFFFFFF), Color(0xFFEEF1F5), Color(0xFFDDE2EA), Color(0xFF5F6878), Color(0xFF111827), Color(0xFF374151))
 
 val LocalPal = staticCompositionLocalOf { DarkPalette }
 
@@ -38,26 +38,28 @@ val Muted: Color @Composable @ReadOnlyComposable get() = LocalPal.current.muted
 val Txt: Color @Composable @ReadOnlyComposable get() = LocalPal.current.txt
 val Txt2: Color @Composable @ReadOnlyComposable get() = LocalPal.current.txt2
 
-val Acc = Color(0xFF7C5CFF)
-val Cyan = Color(0xFF21D4FD)
-val Good = Color(0xFF1FA463)
-val Bad = Color(0xFFE5484D)
-val Pink = Color(0xFFFF4FA3)
-val Orange = Color(0xFFFF8A3D)
-val Green = Color(0xFF22C58B)
-val BrandGradient = Brush.linearGradient(listOf(Acc, Color(0xFFB04BFF), Pink))
-val BrandGradientH = Brush.horizontalGradient(listOf(Acc, Color(0xFFB04BFF), Pink))
+// One calm, professional accent colour; everything else is neutral.
+val Acc = Color(0xFF2F6FED)
+val AccDark = Color(0xFF2558C7)
+val Cyan = Color(0xFF3C82F6)
+val Good = Color(0xFF1E9E5A)
+val Bad = Color(0xFFD64545)
+val Pink = AccDark
+val Orange = AccDark
+val Green = Acc
+val BrandGradient = Brush.linearGradient(listOf(Acc, AccDark))
+val BrandGradientH = Brush.horizontalGradient(listOf(Acc, AccDark))
 
-/** The colour of each part of the app. */
+/** A part of the app. */
 data class Module(val key: String, val title: String, val sub: String, val icon: Int, val a: Color, val b: Color) {
     val brush get() = Brush.linearGradient(listOf(a, b))
 }
 val MODULES = listOf(
-    Module("home", "Home", "Everything in one place", com.mediaflow.mobile.R.drawable.ic_spark, Acc, Pink),
-    Module("download", "Downloads", "Videos & music from links", com.mediaflow.mobile.R.drawable.ic_download, Color(0xFF2F80FF), Cyan),
-    Module("player", "Player", "Watch with subtitles", com.mediaflow.mobile.R.drawable.ic_play, Acc, Color(0xFFB04BFF)),
-    Module("transcribe", "Transcribe", "Speech → subtitles → translation", com.mediaflow.mobile.R.drawable.ic_mic, Pink, Orange),
-    Module("convert", "Converter", "29 tools for video, images, PDF", com.mediaflow.mobile.R.drawable.ic_convert, Green, Color(0xFF1FB5C9)),
+    Module("home", "Home", "Everything in one place", com.mediaflow.mobile.R.drawable.ic_home, Acc, AccDark),
+    Module("download", "Downloads", "Videos & music from links", com.mediaflow.mobile.R.drawable.ic_download, Acc, AccDark),
+    Module("player", "Player", "Watch with subtitles", com.mediaflow.mobile.R.drawable.ic_play, Acc, AccDark),
+    Module("transcribe", "Transcribe", "Speech → subtitles → translation", com.mediaflow.mobile.R.drawable.ic_mic, Acc, AccDark),
+    Module("convert", "Converter", "29 tools for video, images, PDF", com.mediaflow.mobile.R.drawable.ic_convert, Acc, AccDark),
 )
 
 /** "system", "dark" or "light" – saved between starts. */
@@ -85,9 +87,9 @@ fun MediaFlowTheme(content: @Composable () -> Unit) {
         primary = Acc, onPrimary = Color.White, secondary = Cyan, background = p.bg, surface = p.bg2,
         surfaceVariant = p.panel, onSurface = p.txt, onBackground = p.txt, onSurfaceVariant = p.txt2, outline = p.line, error = Bad,
     ) else lightColorScheme(
-        primary = Acc, onPrimary = Color.White, secondary = Color(0xFF0091B8), background = p.bg, surface = p.bg2,
+        primary = Acc, onPrimary = Color.White, secondary = AccDark, background = p.bg, surface = p.bg2,
         surfaceVariant = p.panel, onSurface = p.txt, onBackground = p.txt, onSurfaceVariant = p.txt2, outline = p.line, error = Bad,
-        secondaryContainer = Color(0xFFE4DEFF), onSecondaryContainer = Color(0xFF2B1C7A),
+        secondaryContainer = Color(0xFFDCE7FD), onSecondaryContainer = Color(0xFF14326E),
     )
     CompositionLocalProvider(LocalPal provides p) {
         MaterialTheme(colorScheme = scheme, content = content)

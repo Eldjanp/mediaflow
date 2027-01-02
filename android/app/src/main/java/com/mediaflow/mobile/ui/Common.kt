@@ -39,10 +39,10 @@ fun MfCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() ->
     val dark = LocalPal.current.dark
     Column(
         modifier.fillMaxWidth()
-            .shadow(if (dark) 0.dp else 6.dp, RoundedCornerShape(22.dp), ambientColor = Acc.copy(alpha = .15f), spotColor = Acc.copy(alpha = .15f))
-            .clip(RoundedCornerShape(22.dp))
-            .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Bg2, Bg2.copy(alpha = if (dark) .92f else 1f))))
-            .border(1.dp, androidx.compose.ui.graphics.Brush.linearGradient(listOf(Acc.copy(alpha = .35f), Line, Pink.copy(alpha = .22f))), RoundedCornerShape(22.dp))
+            .shadow(if (dark) 0.dp else 2.dp, RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(20.dp))
+            .background(Bg2)
+            .border(1.dp, Line, RoundedCornerShape(20.dp))
             .padding(16.dp),
         content = content,
     )
@@ -51,9 +51,7 @@ fun MfCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() ->
 @Composable
 fun SectionTitle(t: String, action: String? = null, onAction: () -> Unit = {}) {
     Row(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.size(width = 4.dp, height = 18.dp).clip(RoundedCornerShape(2.dp)).background(BrandGradient))
-        Spacer(Modifier.width(8.dp))
-        Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                Text(t, fontWeight = FontWeight.Bold, fontSize = 17.sp, modifier = Modifier.weight(1f))
         if (action != null) Text(action, color = Acc, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onAction).padding(6.dp))
     }
 }
@@ -65,9 +63,8 @@ fun GradientButton(text: String, icon: Int? = null, enabled: Boolean = true, mod
     val scale by androidx.compose.animation.core.animateFloatAsState(if (pressed) 0.96f else 1f, label = "press")
     Box(
         modifier.fillMaxWidth().height(54.dp).graphicsLayer { scaleX = scale; scaleY = scale }
-            .shadow(if (enabled) 10.dp else 0.dp, RoundedCornerShape(18.dp), ambientColor = Acc, spotColor = Pink)
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (enabled) BrandGradientH else androidx.compose.ui.graphics.SolidColor(Line))
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (enabled) androidx.compose.ui.graphics.SolidColor(Acc) else androidx.compose.ui.graphics.SolidColor(Line))
             .clickable(enabled = enabled, interactionSource = src, indication = androidx.compose.foundation.LocalIndication.current, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -84,7 +81,7 @@ fun Chips(options: List<Pair<String, String>>, selected: String, onSelect: (Stri
         options.forEach { (k, label) ->
             val on = k == selected
             Box(
-                Modifier.clip(RoundedCornerShape(50)).then(if (on) Modifier.background(BrandGradientH) else Modifier.background(Panel).border(1.dp, Line, RoundedCornerShape(50)))
+                Modifier.clip(RoundedCornerShape(50)).then(if (on) Modifier.background(Acc) else Modifier.background(Panel).border(1.dp, Line, RoundedCornerShape(50)))
                     .clickable { onSelect(k) }.padding(horizontal = 14.dp, vertical = 8.dp),
             ) { Text(label, fontSize = 13.sp, color = if (on) Color.White else Txt2, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal) }
         }
@@ -161,7 +158,7 @@ fun JobCard(job: Job, onCancel: () -> Unit, onRemove: () -> Unit) {
 fun GradientProgress(p: Float) {
     val v by androidx.compose.animation.core.animateFloatAsState(p.coerceIn(0f, 1f), label = "progress")
     Box(Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)).background(Panel)) {
-        Box(Modifier.fillMaxWidth(v).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(BrandGradientH))
+        Box(Modifier.fillMaxWidth(v).fillMaxHeight().clip(RoundedCornerShape(4.dp)).background(Acc))
     }
 }
 

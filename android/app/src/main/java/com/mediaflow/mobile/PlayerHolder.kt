@@ -83,6 +83,15 @@ object PlayerHolder {
             override fun onPlayerError(e: PlaybackException) { error = "This file cannot be played (${e.errorCodeName.removePrefix("ERROR_CODE_").lowercase().replace('_', ' ')})" }
             override fun onVideoSizeChanged(v: androidx.media3.common.VideoSize) { videoSize = v.width to v.height }
             override fun onAudioSessionIdChanged(id: Int) { attachEffects(id) }
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                // subtitles inside the video: show the first track by itself (the user can turn it off)
+                if (!autoText || subCues.isNotEmpty()) return
+                val g = tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_TEXT && it.isSupported } ?: return
+                autoText = false
+                if (tracks.groups.any { it.type == C.TRACK_TYPE_TEXT && it.isSelected }) return
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(androidx.media3.common.TrackSelectionOverride(g.mediaTrackGroup, 0)).build()
+            }
         })
         exo = p
         session = MediaSession.Builder(app, p).setSessionActivity(
@@ -107,7 +116,10 @@ object PlayerHolder {
         }, 250)
     }
 
+    private var autoText = true
+
     private fun selectItem(it: PItem) {
+        autoText = true
         current = it
         error = null
         subCues.clear(); subName = null; subDelay = 0.0
@@ -116,8 +128,19 @@ object PlayerHolder {
         else exo?.let { e -> e.trackSelectionParameters = e.trackSelectionParameters.buildUpon().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build() }
     }
 
-    fun open(ctx: Context, items: List<PItem>, index: Int = 0, full: Boolean = true) {
-        if (items.isEmpty()) return
+    /** A saved transcription of this video (same name) → play it with its subtitles. */
+    private fun withSavedSubs(ctx: Context, i: PItem): PItem {
+        if (i.subs != null || i.isAudio) return i
+        try { Transcriber.loadAll(ctx) } catch (_: Exception) {}
+        val t = i.title.substringBeforeLast('.').trim()
+        val p = Transcriber.projects.firstOrNull { it.ready && (it.title.equals(t, true) || it.sourceName.substringBeforeLast('.').equals(t, true)) } ?: return i
+        val pi = p.playItem() ?: return i
+        return i.copy(subs = pi.subs, alts = pi.alts)
+    }
+
+    fun open(ctx: Context, items0: List<PItem>, index: Int = 0, full: Boolean = true) {
+        if (items0.isEmpty()) return
+        val items = items0.mapIndexed { k, it -> if (k == index) withSavedSubs(ctx, it) else it }
         val p = player(ctx)
         savePos()
         queue.clear(); queue.addAll(items)

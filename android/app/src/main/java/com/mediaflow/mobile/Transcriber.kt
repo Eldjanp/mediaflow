@@ -39,12 +39,12 @@ data class SubStyle(
     val pos: String = "bottom",          // bottom | top
     val names: Boolean = false,          // write the speaker name before the line
     val colors: Boolean = true,          // a different colour per speaker
-    val output: String = "srt",          // burn | soft | srt (srt = play in MediaFlow with subtitles, the video is not changed)
+    val output: String = "soft",         // soft = subtitle tracks attached to a copy of the video | srt = only files | burn
     val res: String = "orig",            // orig | 720 | 1080
 ) {
     fun toJson() = JSONObject().put("show", show).put("size", size).put("color", color).put("bg", bg).put("pos", pos).put("names", names).put("colors", colors).put("output", output).put("res", res)
     companion object {
-        fun from(o: JSONObject?) = if (o == null) SubStyle() else SubStyle(o.optString("show", "translation"), o.optString("size", "m"), o.optString("color", "white"), o.optString("bg", "outline"), o.optString("pos", "bottom"), o.optBoolean("names", false), o.optBoolean("colors", true), o.optString("output", "srt"), o.optString("res", "orig"))
+        fun from(o: JSONObject?) = if (o == null) SubStyle() else SubStyle(o.optString("show", "translation"), o.optString("size", "m"), o.optString("color", "white"), o.optString("bg", "outline"), o.optString("pos", "bottom"), o.optBoolean("names", false), o.optBoolean("colors", true), o.optString("output", "soft"), o.optString("res", "orig"))
     }
 }
 
@@ -413,12 +413,33 @@ object Transcriber {
         if (!isVideo) { job.status = "Saved the subtitles (the file has no picture)"; return }
         val out: File
         if (st.output == "soft") {
-            step(app, job, "Adding the subtitles to the video…", -1f)
-            val mkv = src.extension.lowercase() in setOf("mkv", "webm")
+            // subtitles attached to a copy of the video as tracks (no re-encoding: fast, exact times when skipping)
+            step(app, job, "Attaching the subtitles to the video…", -1f)
+            val mkv = src.extension.lowercase() in setOf("mkv", "webm", "avi", "flv", "wmv")
             out = File(p.dir, "sub_$base (subtitles).${if (mkv) "mkv" else "mp4"}")
-            val r = ff(app, p, listOf("-i", src.path, "-i", srt.path, "-map", "0:v:0", "-map", "0:a?", "-map", "1:0", "-c:v", "copy", "-c:a", if (mkv) "copy" else "aac", "-c:s", if (mkv) "srt" else "mov_text",
-                "-metadata:s:s:0", "language=${iso3(if (mode == "original") p.detected else p.target)}") + (if (mkv) emptyList() else listOf("-movflags", "+faststart")) + out.path, p.duration) { job.progress = it; Jobs.refreshNotification(app) }
-            if (r.code != 0 || !out.exists()) throw Exception("Could not add the subtitles: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
+            val tracks = mutableListOf<Pair<File, String>>()   // file → language
+            if (p.hasTranslation()) {
+                tracks += File(p.dir, "sub_t.srt").apply { writeText(Subs.toSrt(p.cues, "translation", p.names, st.names)) } to p.target
+                tracks += File(p.dir, "sub_o.srt").apply { writeText(Subs.toSrt(p.cues, "original", p.names, st.names)) } to p.detected
+            } else tracks += File(p.dir, "sub_o.srt").apply { writeText(Subs.toSrt(p.cues, "original", p.names, st.names)) } to p.detected
+            fun args(audio: String): List<String> {
+                val a = mutableListOf("-i", src.path)
+                tracks.forEach { a += listOf("-i", it.first.path) }
+                a += listOf("-map", "0:v:0", "-map", "0:a?")
+                tracks.indices.forEach { a += listOf("-map", "${it + 1}:0") }
+                a += listOf("-c:v", "copy", "-c:a", audio, "-c:s", if (mkv) "srt" else "mov_text")
+                tracks.forEachIndexed { i, (_, lang) ->
+                    val name = Cloud.LANGS.firstOrNull { it.first == lang }?.second ?: lang
+                    a += listOf("-metadata:s:s:$i", "language=${iso3(lang)}", "-metadata:s:s:$i", "title=$name", "-disposition:s:$i", if (i == 0) "default" else "0")
+                }
+                if (!mkv) a += listOf("-movflags", "+faststart")
+                a += out.path
+                return a
+            }
+            var r = ff(app, p, args("copy"), p.duration) { job.progress = it; Jobs.refreshNotification(app) }
+            if (r.code != 0) { out.delete(); r = ff(app, p, args("aac"), p.duration) { job.progress = it; Jobs.refreshNotification(app) } }
+            tracks.forEach { it.first.delete() }
+            if (r.code != 0 || !out.exists()) throw Exception("Could not attach the subtitles: " + r.log.lines().filter { it.isNotBlank() }.takeLast(2).joinToString(" "))
         } else {
             out = burn(app, p, src, base, job)
         }

@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -41,7 +43,8 @@ import java.util.Calendar
 fun HomeScreen(act: MainActivity, go: (Int) -> Unit) {
     val ctx = LocalContext.current
     LaunchedEffect(Unit) { withContext(Dispatchers.IO) { Transcriber.loadAll(ctx) } }
-    val recent = remember { PlayerHolder.recent(ctx).filter { !it.isAudio }.take(10) }
+    // only videos stopped in the middle (not the ones watched to the end or only opened)
+    val recent = remember { PlayerHolder.recent(ctx).filter { !it.isAudio && PlayerHolder.progressOf(it.uri) in 0.01f..0.97f }.take(10) }
     val running = Jobs.running()
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 6.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item { Hero(act, go) }
@@ -84,12 +87,12 @@ fun HomeScreen(act: MainActivity, go: (Int) -> Unit) {
                 items(recent, key = { it.uri.toString() }) { r ->
                     val prog = remember(r.uri) { PlayerHolder.progressOf(r.uri) }
                     Column(Modifier.width(170.dp).clip(RoundedCornerShape(18.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(18.dp)).clickable { PlayerHolder.open(ctx, listOf(r)) }) {
-                        Box(Modifier.fillMaxWidth().height(96.dp).background(Brush.linearGradient(listOf(Acc.copy(alpha = .55f), Pink.copy(alpha = .45f)))), contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(50)).background(Color(0x55000000)), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxWidth().height(96.dp).background(Panel), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(42.dp).clip(RoundedCornerShape(50)).background(Acc), contentAlignment = Alignment.Center) {
                                 Icon(painterResource(R.drawable.ic_play), null, tint = Color.White)
                             }
                             if (r.subs != null) Text("CC", color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopEnd).padding(8.dp).background(Color(0x66000000), RoundedCornerShape(5.dp)).padding(horizontal = 5.dp, vertical = 1.dp))
-                            if (prog > 0.01f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(prog).height(4.dp).background(Color.White))
+                            if (prog > 0.01f) Box(Modifier.align(Alignment.BottomStart).fillMaxWidth(prog).height(4.dp).background(Acc))
                         }
                         Text(r.title, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(10.dp))
                     }
@@ -101,13 +104,13 @@ fun HomeScreen(act: MainActivity, go: (Int) -> Unit) {
             item { SectionTitle("Transcriptions", "All") { go(3) } }
             items(projects, key = { it.id }) { p ->
                 Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(18.dp)).clickable { go(3) }.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(MODULES[3].brush), contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_mic), null, tint = Color.White, modifier = Modifier.size(20.dp)) }
+                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(Acc.copy(alpha = .12f)), contentAlignment = Alignment.Center) { Icon(painterResource(R.drawable.ic_subtitles), null, tint = Acc, modifier = Modifier.size(20.dp)) }
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Text(p.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(if (Transcriber.running.value.containsKey(p.id)) "Working…" else if (p.ready) "${p.cues.size} lines · ready to play" else "Not finished", color = Muted, fontSize = 12.sp)
                     }
-                    if (p.ready && p.source != null) Box(Modifier.size(38.dp).clip(RoundedCornerShape(50)).background(BrandGradient).clickable { p.playItem()?.let { PlayerHolder.open(ctx, listOf(it)) } }, contentAlignment = Alignment.Center) {
+                    if (p.ready && p.source != null) Box(Modifier.size(38.dp).clip(RoundedCornerShape(50)).background(Acc).clickable { p.playItem()?.let { PlayerHolder.open(ctx, listOf(it)) } }, contentAlignment = Alignment.Center) {
                         Icon(painterResource(R.drawable.ic_play), "Play", tint = Color.White, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -116,6 +119,7 @@ fun HomeScreen(act: MainActivity, go: (Int) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Hero(act: MainActivity, go: (Int) -> Unit) {
     val ctx = LocalContext.current
@@ -123,57 +127,55 @@ private fun Hero(act: MainActivity, go: (Int) -> Unit) {
     val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
     val hello = when (h) { in 5..11 -> "Good morning"; in 12..17 -> "Good afternoon"; else -> "Good evening" }
     fun start() { if (link.isNotBlank()) { act.sharedUrl.value = link.trim(); link = "" } }
-    Column(
-        Modifier.fillMaxWidth().shadow(16.dp, RoundedCornerShape(28.dp), ambientColor = Acc, spotColor = Pink).clip(RoundedCornerShape(28.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF5B3BFF), Color(0xFFB04BFF), Pink))).padding(20.dp),
-    ) {
-        Text("$hello 👋", color = Color.White.copy(alpha = .9f), fontSize = 14.sp)
-        Text("What shall we do today?", color = Color.White, fontSize = 23.sp, fontWeight = FontWeight.ExtraBold)
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(24.dp)).padding(20.dp)) {
+        Text(hello, color = Muted, fontSize = 14.sp)
+        Text("What shall we do today?", fontSize = 22.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(14.dp))
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(Color.White.copy(alpha = .18f)).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.ic_link), null, tint = Color.White, modifier = Modifier.size(18.dp))
-            TextField(link, { link = it }, singleLine = true, placeholder = { Text("Paste a link to download…", color = Color.White.copy(alpha = .75f)) },
-                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                    focusedTextColor = Color.White, unfocusedTextColor = Color.White, cursorColor = Color.White),
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Panel).border(1.dp, Line, RoundedCornerShape(16.dp)).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.ic_link), null, tint = Muted, modifier = Modifier.size(18.dp))
+            TextField(link, { link = it }, singleLine = true, placeholder = { Text("Paste a link to download…", color = Muted) },
+                colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent, focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go), keyboardActions = KeyboardActions(onGo = { start() }), modifier = Modifier.weight(1f))
-            Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Color.White).clickable {
+            Box(Modifier.clip(RoundedCornerShape(12.dp)).background(Acc).clickable {
                 if (link.isBlank()) {
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     cm.primaryClip?.getItemAt(0)?.text?.toString()?.trim()?.let { t -> if (t.startsWith("http")) link = t }
                 } else start()
             }.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                Text(if (link.isBlank()) "Paste" else "Go", color = Color(0xFF5B3BFF), fontWeight = FontWeight.Bold)
+                Text(if (link.isBlank()) "Paste" else "Download", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickChip("▶ Play a video") { go(2) }
-            QuickChip("🎙 Subtitles") { go(3) }
-            QuickChip("⇄ Convert") { go(4) }
+        // quick buttons: wrap to a new line when there is no room
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            QuickChip(R.drawable.ic_play, "Play a video") { go(2) }
+            QuickChip(R.drawable.ic_mic, "Subtitles") { go(3) }
+            QuickChip(R.drawable.ic_convert, "Convert") { go(4) }
         }
     }
 }
 
 @Composable
-private fun QuickChip(t: String, onClick: () -> Unit) =
-    Text(t, color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = .18f)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp))
+private fun QuickChip(icon: Int, t: String, onClick: () -> Unit) {
+    Row(Modifier.clip(RoundedCornerShape(50)).background(Panel).border(1.dp, Line, RoundedCornerShape(50)).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(painterResource(icon), null, tint = Acc, modifier = Modifier.size(16.dp)); Spacer(Modifier.width(6.dp))
+        Text(t, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, softWrap = false)
+    }
+}
 
 @Composable
 private fun ModuleTile(m: Module, count: Int, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.height(150.dp).shadow(10.dp, RoundedCornerShape(24.dp), ambientColor = m.a, spotColor = m.b).clip(RoundedCornerShape(24.dp))
-            .background(m.brush).clickable(onClick = onClick).padding(16.dp),
-    ) {
+    Column(modifier.height(140.dp).clip(RoundedCornerShape(20.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(20.dp)).clickable(onClick = onClick).padding(16.dp)) {
         Row(verticalAlignment = Alignment.Top) {
-            Box(Modifier.size(46.dp).clip(RoundedCornerShape(15.dp)).background(Color.White.copy(alpha = .22f)), contentAlignment = Alignment.Center) {
-                Icon(painterResource(m.icon), null, tint = Color.White, modifier = Modifier.size(24.dp))
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(14.dp)).background(Acc.copy(alpha = .12f)), contentAlignment = Alignment.Center) {
+                Icon(painterResource(m.icon), null, tint = Acc, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.weight(1f))
-            if (count > 0) Text(if (m.key == "player") "▶" else "$count", color = m.a, fontWeight = FontWeight.Bold, fontSize = 12.sp,
-                modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White).padding(horizontal = 8.dp, vertical = 2.dp))
+            if (count > 0) Text(if (m.key == "player") "▶" else "$count", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp,
+                modifier = Modifier.clip(RoundedCornerShape(50)).background(Acc).padding(horizontal = 8.dp, vertical = 2.dp))
         }
         Spacer(Modifier.weight(1f))
-        Text(m.title, color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-        Text(m.sub, color = Color.White.copy(alpha = .85f), fontSize = 11.sp, maxLines = 2, lineHeight = 14.sp)
+        Text(m.title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Text(m.sub, color = Muted, fontSize = 12.sp, maxLines = 2, lineHeight = 15.sp)
     }
 }

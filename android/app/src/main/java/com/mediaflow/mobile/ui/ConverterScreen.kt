@@ -76,7 +76,7 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             row.forEach { tl ->
                                 Column(
-                                    Modifier.weight(1f).heightIn(min = 112.dp).clip(RoundedCornerShape(20.dp)).background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(groupColor(tl.group).copy(alpha = .16f), Bg2))).border(1.dp, groupColor(tl.group).copy(alpha = .35f), RoundedCornerShape(20.dp))
+                                    Modifier.weight(1f).heightIn(min = 112.dp).clip(RoundedCornerShape(20.dp)).background(Bg2).border(1.dp, Line, RoundedCornerShape(20.dp))
                                         .clickable { tool = tl; files = emptyList(); opts.clear(); tl.opts.forEach { opts[it.key] = it.def } }.padding(12.dp),
                                 ) {
                                     Box(Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(groupColor(tl.group), groupColor2(tl.group)))), contentAlignment = Alignment.Center) {
@@ -166,5 +166,5 @@ fun ConverterScreen(shared: List<Uri>, consumed: () -> Unit) {
     }
 }
 
-fun groupColor(g: String) = when (g) { "Images" -> Green; "Documents" -> Orange; else -> Acc }
-fun groupColor2(g: String) = when (g) { "Images" -> Cyan; "Documents" -> Pink; else -> Pink }
+fun groupColor(g: String) = Acc
+fun groupColor2(g: String) = AccDark

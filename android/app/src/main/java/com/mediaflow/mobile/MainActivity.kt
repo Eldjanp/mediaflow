@@ -6,14 +6,14 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.mediaflow.mobile.ui.MediaFlowRoot
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
     /** a link or files shared from another app */
     val sharedUrl = mutableStateOf<String?>(null)
     val sharedFiles = mutableStateOf<List<Uri>>(emptyList())

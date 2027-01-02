@@ -368,6 +368,15 @@ private fun SubsMenu(p: Player, done: () -> Unit) {
         FieldLabel("Language of the subtitles")
         Chips(alts.map { it.first to it.first }, PlayerHolder.subName ?: "") { n -> alts.firstOrNull { it.first == n }?.let { PlayerHolder.useSubs(it.second, it.first) } }
     }
+    // subtitles saved from earlier transcriptions
+    val saved = com.mediaflow.mobile.Transcriber.projects.filter { it.ready }.take(12)
+    if (saved.isNotEmpty()) {
+        FieldLabel("From my transcriptions")
+        Chips(saved.map { it.id to "📝 " + it.title.take(26) }, "") { id ->
+            saved.firstOrNull { it.id == id }?.playItem()?.let { pi -> pi.subs?.let { f -> PlayerHolder.useSubs(f, pi.alts.firstOrNull()?.first ?: pi.title) } }
+            done()
+        }
+    }
     Spacer(Modifier.height(10.dp))
     OutlinedButton(onClick = { pick.launch(arrayOf("*/*")) }, modifier = Modifier.fillMaxWidth()) { Text("Load a subtitle file (SRT, VTT, ASS)…") }
     FieldLabel("Size")

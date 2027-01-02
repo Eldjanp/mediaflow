@@ -94,6 +94,20 @@ fun PlayerLibrary(onTranscribe: (Uri) -> Unit) {
     var folder by rememberSaveable { mutableStateOf("All") }
     var refresh by remember { mutableIntStateOf(0) }
     var showUrl by remember { mutableStateOf(false) }
+    var pendingVideo by remember { mutableStateOf<Uri?>(null) }
+    val pickSubs = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { s ->
+        val v = pendingVideo ?: return@rememberLauncherForActivityResult
+        pendingVideo = null
+        val name = Storage.displayName(ctx, v).substringBeforeLast('.')
+        var file: java.io.File? = null
+        if (s != null) try {
+            file = java.io.File(ctx.filesDir, "subs/" + Storage.displayName(ctx, s)).apply { parentFile?.mkdirs(); ctx.contentResolver.openInputStream(s)!!.use { i -> outputStream().use { o -> i.copyTo(o) } } }
+        } catch (_: Exception) {}
+        PlayerHolder.open(ctx, listOf(PItem(v, name, file)))
+    }
+    val pickVideoForSubs = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { v ->
+        if (v != null) { try { ctx.contentResolver.takePersistableUriPermission(v, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}; pendingVideo = v; pickSubs.launch(arrayOf("*/*")) }
+    }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { list ->
         if (list.isNotEmpty()) {
             list.forEach { try { ctx.contentResolver.takePersistableUriPermission(it, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {} }
@@ -116,6 +130,10 @@ fun PlayerLibrary(onTranscribe: (Uri) -> Unit) {
                 OutlinedButton(onClick = { showUrl = true }, modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(14.dp)) {
                     Icon(painterResource(R.drawable.ic_link), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Play a link")
                 }
+            }
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(onClick = { pickVideoForSubs.launch(arrayOf("video/*")) }, modifier = Modifier.fillMaxWidth().height(46.dp), shape = RoundedCornerShape(14.dp)) {
+                Icon(painterResource(R.drawable.ic_subtitles), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open a video + its subtitle file")
             }
             Spacer(Modifier.height(10.dp))
             Chips(listOf("videos" to "🎬 Videos", "music" to "🎵 Music", "mediaflow" to "📁 MediaFlow", "recent" to "🕘 Recent"), tab) { tab = it; folder = "All" }

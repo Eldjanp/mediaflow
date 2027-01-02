@@ -48,7 +48,7 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
     var speakers by rememberSaveable { mutableStateOf(AiPrefs.get(ctx, "speakers", "auto")) }
     var style by remember {
         // from this version on the default is "play in MediaFlow" (no slow burning)
-        if (AiPrefs.get(ctx, "styleV", "") != "2") { AiPrefs.set(ctx, "styleV", "2"); AiPrefs.set(ctx, "style", runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")).put("output", "srt").toString() }.getOrDefault("{}")) }
+        if (AiPrefs.get(ctx, "styleV", "") != "3") { AiPrefs.set(ctx, "styleV", "3"); AiPrefs.set(ctx, "style", runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")).put("output", "soft").toString() }.getOrDefault("{}")) }
         mutableStateOf(SubStyle.from(runCatching { org.json.JSONObject(AiPrefs.get(ctx, "style", "{}")) }.getOrNull()))
     }
     var key by remember { mutableStateOf(AiPrefs.groqKey(ctx)) }
@@ -64,9 +64,17 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
                     GroqKeyBox { key = it }
                 }
                 Spacer(Modifier.height(10.dp))
-                OutlinedButton(onClick = { pick.launch(arrayOf("video/*", "audio/*")) }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
-                    Icon(painterResource(R.drawable.ic_video), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
-                    Text(file?.let { Storage.displayName(ctx, it) } ?: "Choose a video or audio", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(onClick = { pick.launch(arrayOf("video/*", "audio/*")) }, modifier = Modifier.weight(1f), shape = RoundedCornerShape(12.dp)) {
+                        Icon(painterResource(R.drawable.ic_video), null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp))
+                        Text(file?.let { Storage.displayName(ctx, it) } ?: "Choose a video or audio", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    if (file != null) {
+                        Spacer(Modifier.width(8.dp))
+                        IconButton(onClick = { file = null }, modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Panel)) {
+                            Icon(painterResource(R.drawable.ic_delete), "Remove the video", tint = Bad, modifier = Modifier.size(20.dp))
+                        }
+                    }
                 }
                 FieldLabel("Language spoken in the video")
                 Chips(listOf("auto" to "🔎 Find it") + LANG_CHIPS, lang) { lang = it }
@@ -76,10 +84,10 @@ fun TranscribeScreen(incoming: Uri?, consumed: () -> Unit, openSettings: () -> U
                 FieldLabel("Speakers (who talks)")
                 Chips(listOf("off" to "Off", "auto" to "Find them", "2" to "2", "3" to "3", "4" to "4", "5" to "5", "6" to "6"), speakers) { speakers = it }
                 FieldLabel("Result")
-                Chips(listOf("srt" to "⚡ Play in MediaFlow with subtitles (fastest)", "soft" to "Subtitle track in a video copy", "burn" to "Burned into the video (slow)"), style.output) { style = style.copy(output = it) }
+                Chips(listOf("soft" to "Subtitles attached to the video (recommended)", "srt" to "Only subtitle files", "burn" to "Burned into the picture (slow)"), style.output) { style = style.copy(output = it) }
                 Text(when (style.output) {
-                    "srt" -> "The video is not changed. Press “Play with subtitles”: the subtitles follow the video when you skip. SRT files are saved too."
-                    "soft" -> "A copy of the video with a subtitle track (fast, no re-encoding). Works in most players."
+                    "srt" -> "The video is not changed. Only SRT files are saved; play them with the video in the Player."
+                    "soft" -> "A copy of the video with the subtitles inside as tracks (translation + original). Fast – the video is not encoded again – and the subtitles stay in time when you skip. Works in MediaFlow, VLC, MX Player and others."
                     else -> "The words are drawn into the picture. Slow on phones: the whole video is encoded again."
                 }, color = Muted, fontSize = 12.sp)
                 TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "Hide the look of the subtitles ▲" else "The look of the subtitles ▼") }
@@ -198,7 +206,7 @@ private fun ProjectCard(p: TProject, onEdit: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
             }
             Row(Modifier.horizontalScrollSafe(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                p.videoUri?.let { v -> SmallAction("Video", R.drawable.ic_video) { PlayerHolder.open(ctx, listOf(PItem(Uri.parse(v), p.title + " (subtitles)"))) } }
+                p.videoUri?.let { v -> SmallAction("Video with subtitles", R.drawable.ic_video) { PlayerHolder.open(ctx, listOf(PItem(Uri.parse(v), p.title + " (subtitles)"))) } }
                 if (p.ready) SmallAction("Edit text", R.drawable.ic_edit) { onEdit() }
                 if (p.ready && p.style.output != "srt") SmallAction("Make video again", R.drawable.ic_convert) { Transcriber.rerender(ctx, p) }
                 if (p.source != null) SmallAction("Transcribe again", R.drawable.ic_mic) { Transcriber.redo(ctx, p, Transcriber.Options(p.lang, p.target, p.speakersMode, p.style)) }
@@ -249,7 +257,7 @@ private fun Editor(p: TProject, close: () -> Unit) {
                     TextButton(onClick = { showStyle = !showStyle }) { Text(if (showStyle) "Hide the look and result ▲" else "The look and the result ▼") }
                     if (showStyle) {
                         FieldLabel("Result")
-                        Chips(listOf("srt" to "⚡ Play in MediaFlow (fastest)", "soft" to "Subtitle track", "burn" to "Burned into the video (slow)"), style.output) { style = style.copy(output = it) }
+                        Chips(listOf("soft" to "Attached to the video", "srt" to "Only files", "burn" to "Burned (slow)"), style.output) { style = style.copy(output = it) }
                         StylePanel(style, p.hasTranslation(), p.names.size > 1) { style = it }
                     }
                     Spacer(Modifier.height(8.dp))
